@@ -1,0 +1,72 @@
+openapi: 3.0.3
+info:
+  title: GitLab Team Insights API
+  version: 0.1.0
+servers:
+  - url: http://localhost:8080/api
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+  /settings:
+    get:
+      summary: Current GitLab settings
+      responses:
+        '200':
+          description: Settings payload
+    post:
+      summary: Save GitLab settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Saved
+  /settings/test:
+    post:
+      summary: Test GitLab connection
+      responses:
+        '200':
+          description: Connection works
+  /sync:
+    post:
+      summary: Trigger synchronization
+      responses:
+        '200':
+          description: Sync started
+  /overview:
+    get:
+      summary: Overview metrics
+      responses:
+        '200':
+          description: Overview payload
+  /people:
+    get:
+      summary: People metrics
+      responses:
+        '200':
+          description: List of people
+  /projects:
+    get:
+      summary: Project metrics
+      responses:
+        '200':
+          description: List of projects
+  /export/people:
+    get:
+      summary: Export people CSV
+      responses:
+        '200':
+          description: CSV file
+  /export/projects:
+    get:
+      summary: Export project CSV
+      responses:
+        '200':
+          description: CSV file

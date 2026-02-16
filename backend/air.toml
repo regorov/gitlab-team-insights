@@ -1,0 +1,14 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/server ./cmd/api"
+bin = "./tmp/server"
+full_bin = "./tmp/server"
+include_ext = ["go", "sql"]
+exclude_dir = ["tmp", "vendor"]
+log = "build.log"
+delay = 1000
+
+[log]
+time = true
