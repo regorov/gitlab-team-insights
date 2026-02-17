@@ -17,7 +17,8 @@ type Store interface {
 	ListProjects(ctx context.Context) ([]models.ProjectMetrics, error)
 	GetLastSyncTime(ctx context.Context) (time.Time, error)
 	RecordSync(ctx context.Context, status, message string) error
-	GetCommitCalendar(ctx context.Context, year, month int) (models.CommitCalendar, error)
+	GetCommitCalendar(ctx context.Context, year, month int, projectID *int) (models.CommitCalendar, error)
+	GetPersonProjectCalendar(ctx context.Context, personKey string, year, month int) (models.ProjectCommitCalendar, error)
 	ListTeams(ctx context.Context) ([]models.Team, error)
 	CreateTeam(ctx context.Context, team models.Team) (models.Team, error)
 	UpdateTeam(ctx context.Context, team models.Team) (models.Team, error)

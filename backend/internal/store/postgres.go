@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,8 +162,8 @@ func (s *PostgresStore) ReplaceMetrics(ctx context.Context, snapshot SyncSnapsho
 
 	if len(snapshot.DailyCommits) > 0 {
 		stmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO person_daily_commits (person_key, activity_date, commits)
-			VALUES ($1,$2,$3)
+			INSERT INTO person_daily_commits (person_key, activity_date, project_id, commits)
+			VALUES ($1,$2,$3,$4)
 		`)
 		if err != nil {
 			return err
@@ -173,6 +174,7 @@ func (s *PostgresStore) ReplaceMetrics(ctx context.Context, snapshot SyncSnapsho
 			if _, err := stmt.ExecContext(ctx,
 				entry.PersonKey,
 				entry.Date,
+				entry.ProjectID,
 				entry.Commits,
 			); err != nil {
 				return err
@@ -380,24 +382,33 @@ func (s *PostgresStore) RecordSync(ctx context.Context, status, message string) 
 }
 
 // GetCommitCalendar returns commit counts per person for a month.
-func (s *PostgresStore) GetCommitCalendar(ctx context.Context, year, month int) (models.CommitCalendar, error) {
+func (s *PostgresStore) GetCommitCalendar(ctx context.Context, year, month int, projectID *int) (models.CommitCalendar, error) {
 	if year == 0 || month == 0 {
 		now := time.Now()
 		year = now.Year()
 		month = int(now.Month())
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	query := `
 		SELECT pdc.person_key,
 		       COALESCE(pm.name, '') AS name,
 		       COALESCE(pm.username, '') AS username,
 		       pdc.activity_date,
-		       pdc.commits
+		       SUM(pdc.commits) AS commits
 		FROM person_daily_commits pdc
 		LEFT JOIN people_metrics pm ON pm.person_key = pdc.person_key
 		WHERE EXTRACT(YEAR FROM pdc.activity_date) = $1
 		  AND EXTRACT(MONTH FROM pdc.activity_date) = $2
+	`
+	args := []interface{}{year, month}
+	if projectID != nil && *projectID > 0 {
+		query = fmt.Sprintf("%s AND pdc.project_id = $%d", query, len(args)+1)
+		args = append(args, *projectID)
+	}
+	query += `
+		GROUP BY pdc.person_key, name, username, pdc.activity_date
 		ORDER BY pdc.person_key ASC, pdc.activity_date ASC
-	`, year, month)
+	`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return models.CommitCalendar{}, err
 	}
@@ -461,6 +472,96 @@ func (s *PostgresStore) GetCommitCalendar(ctx context.Context, year, month int) 
 	sort.Slice(result.Rows, func(i, j int) bool {
 		if result.Rows[i].Total == result.Rows[j].Total {
 			return result.Rows[i].PersonKey < result.Rows[j].PersonKey
+		}
+		return result.Rows[i].Total > result.Rows[j].Total
+	})
+	return result, nil
+}
+
+// GetPersonProjectCalendar returns commit counts grouped by project for a person.
+func (s *PostgresStore) GetPersonProjectCalendar(ctx context.Context, personKey string, year, month int) (models.ProjectCommitCalendar, error) {
+	if personKey == "" {
+		return models.ProjectCommitCalendar{}, errors.New("person key is required")
+	}
+	if year == 0 || month == 0 {
+		now := time.Now()
+		year = now.Year()
+		month = int(now.Month())
+	}
+	query := `
+		SELECT pdc.project_id,
+		       COALESCE(pm.name, '') AS project_name,
+		       pdc.activity_date,
+		       SUM(pdc.commits) AS commits
+		FROM person_daily_commits pdc
+		LEFT JOIN project_metrics pm ON pm.project_id = pdc.project_id
+		WHERE LOWER(pdc.person_key) = LOWER($1)
+		  AND EXTRACT(YEAR FROM pdc.activity_date) = $2
+		  AND EXTRACT(MONTH FROM pdc.activity_date) = $3
+		GROUP BY pdc.project_id, COALESCE(pm.name, ''), pdc.activity_date
+		ORDER BY project_name ASC, pdc.activity_date ASC
+	`
+	rows, err := s.db.QueryContext(ctx, query, personKey, year, month)
+	if err != nil {
+		return models.ProjectCommitCalendar{}, err
+	}
+	defer rows.Close()
+
+	type projectData struct {
+		name  string
+		daily map[int]int
+		total int
+	}
+	data := map[int]*projectData{}
+	for rows.Next() {
+		var (
+			projectID int
+			name      string
+			date      time.Time
+			commits   int
+		)
+		if err := rows.Scan(&projectID, &name, &date, &commits); err != nil {
+			return models.ProjectCommitCalendar{}, err
+		}
+		day := date.Day()
+		entry := data[projectID]
+		if entry == nil {
+			entry = &projectData{
+				name:  name,
+				daily: map[int]int{},
+			}
+			data[projectID] = entry
+		}
+		entry.daily[day] += commits
+		entry.total += commits
+	}
+	if err := rows.Err(); err != nil {
+		return models.ProjectCommitCalendar{}, err
+	}
+
+	daysInMonth := time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	days := make([]int, daysInMonth)
+	for i := 0; i < daysInMonth; i++ {
+		days[i] = i + 1
+	}
+
+	result := models.ProjectCommitCalendar{
+		Year:  year,
+		Month: month,
+		Days:  days,
+		Rows:  []models.ProjectCommitRow{},
+	}
+	for projectID, entry := range data {
+		result.Rows = append(result.Rows, models.ProjectCommitRow{
+			ProjectID: projectID,
+			Name:      entry.name,
+			Daily:     entry.daily,
+			Total:     entry.total,
+		})
+	}
+	sort.Slice(result.Rows, func(i, j int) bool {
+		if result.Rows[i].Total == result.Rows[j].Total {
+			return result.Rows[i].ProjectID < result.Rows[j].ProjectID
 		}
 		return result.Rows[i].Total > result.Rows[j].Total
 	})

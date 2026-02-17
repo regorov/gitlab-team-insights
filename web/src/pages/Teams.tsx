@@ -14,7 +14,7 @@ interface TeamFormState {
 const initialForm: TeamFormState = { name: '', description: '' };
 
 export default function TeamsPage() {
-  const [teams, setTeams] = useState<Team[] | null>(null);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [form, setForm] = useState<TeamFormState>(initialForm);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -121,7 +121,7 @@ export default function TeamsPage() {
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {(teams ?? []).map((team) => (
+          {teams.map((team) => (
             <Table.Tr key={team.id}>
               <Table.Td>{team.name}</Table.Td>
               <Table.Td>{team.description || '—'}</Table.Td>
@@ -138,7 +138,7 @@ export default function TeamsPage() {
               </Table.Td>
             </Table.Tr>
           ))}
-          {!loading && (teams ?? []).length === 0 && (
+          {!loading && teams.length === 0 && (
             <Table.Tr>
               <Table.Td colSpan={4}>No teams yet</Table.Td>
             </Table.Tr>

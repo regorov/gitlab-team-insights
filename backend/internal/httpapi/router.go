@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -59,6 +60,7 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 		api.Post("/sync", handler.runSync)
 		api.Get("/overview", handler.getOverview)
 		api.Get("/people", handler.listPeople)
+		api.Get("/people/{personKey}/project-activity", handler.personProjectActivity)
 		api.Get("/projects", handler.listProjects)
 		api.Get("/reports/commits", handler.commitReport)
 		api.Get("/export/people", handler.exportPeople)
@@ -213,10 +215,36 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, projects)
 }
 
+func (h *Handler) personProjectActivity(w http.ResponseWriter, r *http.Request) {
+	personKey := chi.URLParam(r, "personKey")
+	if personKey == "" {
+		httpError(w, errBadRequest("person key is required"))
+		return
+	}
+	if decoded, err := url.PathUnescape(personKey); err == nil {
+		personKey = decoded
+	}
+	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
+	report, err := h.store.GetPersonProjectCalendar(r.Context(), personKey, year, month)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (h *Handler) commitReport(w http.ResponseWriter, r *http.Request) {
 	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
 	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
-	report, err := h.store.GetCommitCalendar(r.Context(), year, month)
+	var projectID *int
+	if v := r.URL.Query().Get("projectId"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			projectID = new(int)
+			*projectID = parsed
+		}
+	}
+	report, err := h.store.GetCommitCalendar(r.Context(), year, month, projectID)
 	if err != nil {
 		httpError(w, err)
 		return
@@ -306,6 +334,9 @@ func (h *Handler) assignPersonTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errBadRequest("person key is required"))
 		return
 	}
+	if decoded, err := url.PathUnescape(personKey); err == nil {
+		personKey = decoded
+	}
 	var payload assignTeamRequest
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		httpError(w, errBadRequest("invalid payload"))
@@ -323,6 +354,9 @@ func (h *Handler) setPersonHidden(w http.ResponseWriter, r *http.Request) {
 	if personKey == "" {
 		httpError(w, errBadRequest("person key is required"))
 		return
+	}
+	if decoded, err := url.PathUnescape(personKey); err == nil {
+		personKey = decoded
 	}
 	var payload visibilityRequest
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {

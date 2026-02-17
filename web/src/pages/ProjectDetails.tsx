@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { Card, Group, Loader, Stack, Text, Anchor } from '@mantine/core';
 import { api } from '../api/client';
 import { ProjectMetrics } from '../types';
+import { CommitCalendarCard } from '../components/CommitCalendarCard';
 
 export default function ProjectDetailsPage() {
   const { projectId } = useParams();
@@ -51,6 +52,7 @@ export default function ProjectDetailsPage() {
           <Text>Last activity: {project.lastActivity?.toString()}</Text>
         </Stack>
       </Card>
+      <CommitCalendarCard projectId={project.projectId} title="Commits calendar for this project" />
     </Stack>
   );
 }

@@ -26,7 +26,7 @@ type PersonMetrics struct {
 	Comments            int       `json:"comments"`
 	LastActivity        time.Time `json:"lastActivity"`
 	Hidden              bool      `json:"hidden"`
-	TeamID              *int      `json:"teamId,omitempty"`
+	TeamID              *int      `json:"teamId"`
 	TeamName            string    `json:"teamName,omitempty"`
 }
 
@@ -52,6 +52,7 @@ type ActivityPoint struct {
 // PersonDailyCommit is a per-day commit count for a contributor.
 type PersonDailyCommit struct {
 	PersonKey string
+	ProjectID int
 	Date      time.Time
 	Commits   int
 }
@@ -86,6 +87,22 @@ type CommitCalendar struct {
 	Month int                 `json:"month"`
 	Days  []int               `json:"days"`
 	Rows  []CommitCalendarRow `json:"rows"`
+}
+
+// ProjectCommitRow describes commits per day for a project.
+type ProjectCommitRow struct {
+	ProjectID int         `json:"projectId"`
+	Name      string      `json:"name"`
+	Daily     map[int]int `json:"daily"`
+	Total     int         `json:"total"`
+}
+
+// ProjectCommitCalendar aggregates per-project activity for a person.
+type ProjectCommitCalendar struct {
+	Year  int                `json:"year"`
+	Month int                `json:"month"`
+	Days  []int              `json:"days"`
+	Rows  []ProjectCommitRow `json:"rows"`
 }
 
 // Team represents a reference entity for grouping people.

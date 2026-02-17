@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { Card, Group, Loader, Stack, Text, Anchor } from '@mantine/core';
 import { api } from '../api/client';
 import { PersonMetrics } from '../types';
+import { PersonProjectMatrixCard } from '../components/PersonProjectMatrixCard';
 
 export default function PersonDetailsPage() {
   const { personId } = useParams();
@@ -52,6 +53,7 @@ export default function PersonDetailsPage() {
           <Text>Comments: {person.comments}</Text>
         </Stack>
       </Card>
+      <PersonProjectMatrixCard personKey={person.personKey} />
     </Stack>
   );
 }

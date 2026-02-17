@@ -1,4 +1,12 @@
-import { OverviewResponse, PersonMetrics, ProjectMetrics, SettingsResponse, CommitReport, Team } from '../types';
+import {
+  OverviewResponse,
+  PersonMetrics,
+  ProjectMetrics,
+  SettingsResponse,
+  CommitReport,
+  ProjectCommitReport,
+  Team,
+} from '../types';
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080/api';
 
@@ -41,8 +49,16 @@ export const api = {
     apiFetch<{ status: string }>('/sync', {
       method: 'POST',
     }),
-  getCommitReport: (year: number, month: number) =>
-    apiFetch<CommitReport>(`/reports/commits?year=${year}&month=${month}`),
+  getCommitReport: (year: number, month: number, projectId?: number) => {
+    const params = new URLSearchParams({
+      year: String(year),
+      month: String(month),
+    });
+    if (projectId) {
+      params.append('projectId', String(projectId));
+    }
+    return apiFetch<CommitReport>(`/reports/commits?${params.toString()}`);
+  },
   getTeams: () => apiFetch<Team[]>('/teams'),
   createTeam: (payload: { name: string; description: string }) =>
     apiFetch<Team>('/teams', {
@@ -68,4 +84,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ hidden }),
     }),
+  getPersonProjectReport: (personKey: string, year: number, month: number) =>
+    apiFetch<ProjectCommitReport>(
+      `/people/${encodeURIComponent(personKey)}/project-activity?year=${year}&month=${month}`,
+    ),
 };

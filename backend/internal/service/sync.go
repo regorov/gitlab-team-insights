@@ -104,7 +104,7 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 	persons := map[string]models.PersonMetrics{}
 	projects := map[int]models.ProjectMetrics{}
 	activities := map[string]models.ActivityPoint{}
-	dailyCommits := map[string]map[string]int{}
+	dailyCommits := map[int]map[string]map[string]int{}
 
 	for _, projectID := range projectIDs {
 		project, err := client.FetchProject(ctx, projectID)
@@ -170,12 +170,17 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 			}
 			persons[key] = record
 
-			daily := dailyCommits[key]
-			if daily == nil {
-				daily = map[string]int{}
-				dailyCommits[key] = daily
+			projectDaily := dailyCommits[projectID]
+			if projectDaily == nil {
+				projectDaily = map[string]map[string]int{}
+				dailyCommits[projectID] = projectDaily
 			}
-			daily[dateKey]++
+			personDaily := projectDaily[key]
+			if personDaily == nil {
+				personDaily = map[string]int{}
+				projectDaily[key] = personDaily
+			}
+			personDaily[dateKey]++
 		}
 
 		mrs, err := client.ListMergeRequests(ctx, projectID, since, until)
@@ -267,14 +272,17 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 	})
 
 	commitEntries := make([]models.PersonDailyCommit, 0)
-	for personKey, perDay := range dailyCommits {
-		for day, count := range perDay {
-			date, _ := time.Parse("2006-01-02", day)
-			commitEntries = append(commitEntries, models.PersonDailyCommit{
-				PersonKey: personKey,
-				Date:      date,
-				Commits:   count,
-			})
+	for projectID, persons := range dailyCommits {
+		for personKey, perDay := range persons {
+			for day, count := range perDay {
+				date, _ := time.Parse("2006-01-02", day)
+				commitEntries = append(commitEntries, models.PersonDailyCommit{
+					PersonKey: personKey,
+					ProjectID: projectID,
+					Date:      date,
+					Commits:   count,
+				})
+			}
 		}
 	}
 

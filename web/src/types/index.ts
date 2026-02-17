@@ -10,7 +10,7 @@ export interface PersonMetrics {
   comments: number;
   lastActivity?: string;
   hidden?: boolean;
-  teamId?: number;
+  teamId?: number | null;
   teamName?: string;
 }
 
@@ -66,6 +66,20 @@ export interface CommitReport {
   month: number;
   days: number[];
   rows: CommitReportRow[];
+}
+
+export interface ProjectCommitReportRow {
+  projectId: number;
+  name: string;
+  daily: Record<number, number>;
+  total: number;
+}
+
+export interface ProjectCommitReport {
+  year: number;
+  month: number;
+  days: number[];
+  rows: ProjectCommitReportRow[];
 }
 
 export interface Team {
