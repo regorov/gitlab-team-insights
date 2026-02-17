@@ -26,40 +26,68 @@ func NewPostgres(db *sql.DB) *PostgresStore {
 // GetSettings loads GitLab integration settings from database.
 func (s *PostgresStore) GetSettings(ctx context.Context) (models.Settings, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, base_url, COALESCE(token, ''), project_ids, lookback_days, COALESCE(group_id, 0), updated_at
+		SELECT id,
+		       base_url,
+		       COALESCE(token, ''),
+		       project_ids,
+		       lookback_days,
+		       COALESCE(group_id, 0),
+		       updated_at,
+		       COALESCE(jira_base_url, ''),
+		       jira_project_keys,
+		       COALESCE(jira_email, ''),
+		       COALESCE(jira_token, '')
 		FROM settings WHERE id = 1`)
 
 	var (
-		record models.Settings
-		token  string
-		rawIDs string
+		record      models.Settings
+		token       string
+		rawIDs      string
+		rawJiraKeys sql.NullString
+		jiraToken   string
+		jiraBaseURL string
+		jiraEmail   string
 	)
-	if err := row.Scan(&record.ID, &record.BaseURL, &token, &rawIDs, &record.LookbackDays, &record.GroupID, &record.UpdatedAt); err != nil {
+	if err := row.Scan(&record.ID, &record.BaseURL, &token, &rawIDs, &record.LookbackDays, &record.GroupID, &record.UpdatedAt, &jiraBaseURL, &rawJiraKeys, &jiraEmail, &jiraToken); err != nil {
 		return models.Settings{}, err
 	}
 
 	record.Token = token
 	record.ProjectIDs = parseProjectIDs(rawIDs)
+	record.JiraBaseURL = jiraBaseURL
+	if rawJiraKeys.Valid {
+		record.JiraProjectKeys = parseStringList(rawJiraKeys.String)
+	}
+	record.JiraEmail = jiraEmail
+	record.JiraToken = jiraToken
 	return record, nil
 }
 
 // UpsertSettings creates or updates GitLab settings.
 func (s *PostgresStore) UpsertSettings(ctx context.Context, settings models.Settings) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO settings (id, base_url, token, project_ids, lookback_days, group_id, updated_at)
-		VALUES (1, $1, NULLIF($2, ''), $3, $4, NULLIF($5, 0), NOW())
+		INSERT INTO settings (id, base_url, token, project_ids, lookback_days, group_id, jira_base_url, jira_project_keys, jira_email, jira_token, updated_at)
+		VALUES (1, $1, NULLIF($2, ''), $3, $4, NULLIF($5, 0), NULLIF($6, ''), $7, NULLIF($8, ''), NULLIF($9, ''), NOW())
 		ON CONFLICT (id) DO UPDATE
 		SET base_url = EXCLUDED.base_url,
 		    token = EXCLUDED.token,
 		    project_ids = EXCLUDED.project_ids,
 		    lookback_days = EXCLUDED.lookback_days,
 		    group_id = EXCLUDED.group_id,
+		    jira_base_url = EXCLUDED.jira_base_url,
+		    jira_project_keys = EXCLUDED.jira_project_keys,
+		    jira_email = EXCLUDED.jira_email,
+		    jira_token = EXCLUDED.jira_token,
 		    updated_at = NOW()`,
 		settings.BaseURL,
 		settings.Token,
 		joinProjectIDs(settings.ProjectIDs),
 		settings.LookbackDays,
 		settings.GroupID,
+		settings.JiraBaseURL,
+		joinStringList(settings.JiraProjectKeys),
+		settings.JiraEmail,
+		settings.JiraToken,
 	)
 	return err
 }
@@ -176,6 +204,57 @@ func (s *PostgresStore) ReplaceMetrics(ctx context.Context, snapshot SyncSnapsho
 				entry.Date,
 				entry.ProjectID,
 				entry.Commits,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
+// ReplaceJiraActivity swaps Jira events snapshot.
+func (s *PostgresStore) ReplaceJiraActivity(ctx context.Context, events []models.JiraActivityEvent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM jira_activity`); err != nil {
+		return err
+	}
+
+	if len(events) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO jira_activity (
+				issue_key, project_key, epic_key, component, person_key, person_name, activity_type, occurred_at, details
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT (
+				issue_key,
+				person_key,
+				activity_type,
+				occurred_at,
+				LEFT(COALESCE(details, ''), 64),
+				md5(COALESCE(details, ''))
+			) DO NOTHING
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, event := range events {
+			if _, err := stmt.ExecContext(ctx,
+				event.IssueKey,
+				event.ProjectKey,
+				nullString(event.EpicKey),
+				nullString(event.Component),
+				event.PersonKey,
+				nullString(event.PersonName),
+				event.ActivityType,
+				event.OccurredAt,
+				nullString(event.Details),
 			); err != nil {
 				return err
 			}
@@ -568,6 +647,146 @@ func (s *PostgresStore) GetPersonProjectCalendar(ctx context.Context, personKey 
 	return result, nil
 }
 
+// GetJiraMatrix aggregates Jira events per person/day for a month.
+func (s *PostgresStore) GetJiraMatrix(ctx context.Context, year, month int) (models.JiraMatrix, error) {
+	if year == 0 || month == 0 {
+		now := time.Now()
+		year = now.Year()
+		month = int(now.Month())
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT person_key,
+		       COALESCE(person_name, '') AS name,
+		       occurred_at::date AS activity_date,
+		       COUNT(*) AS events
+		FROM jira_activity
+		WHERE EXTRACT(YEAR FROM occurred_at) = $1
+		  AND EXTRACT(MONTH FROM occurred_at) = $2
+		GROUP BY person_key, name, activity_date
+		ORDER BY person_key ASC, activity_date ASC
+	`, year, month)
+	if err != nil {
+		return models.JiraMatrix{}, err
+	}
+	defer rows.Close()
+
+	type personData struct {
+		name  string
+		daily map[int]int
+		total int
+	}
+	data := map[string]*personData{}
+	for rows.Next() {
+		var (
+			personKey string
+			name      string
+			date      time.Time
+			count     int
+		)
+		if err := rows.Scan(&personKey, &name, &date, &count); err != nil {
+			return models.JiraMatrix{}, err
+		}
+		entry := data[personKey]
+		if entry == nil {
+			entry = &personData{
+				name:  name,
+				daily: map[int]int{},
+			}
+			data[personKey] = entry
+		}
+		day := date.Day()
+		entry.daily[day] += count
+		entry.total += count
+	}
+	if err := rows.Err(); err != nil {
+		return models.JiraMatrix{}, err
+	}
+
+	daysInMonth := time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	days := make([]int, daysInMonth)
+	for i := 0; i < daysInMonth; i++ {
+		days[i] = i + 1
+	}
+
+	result := models.JiraMatrix{
+		Year:  year,
+		Month: month,
+		Days:  days,
+		Rows:  []models.JiraMatrixRow{},
+	}
+	for personKey, entry := range data {
+		result.Rows = append(result.Rows, models.JiraMatrixRow{
+			PersonKey: personKey,
+			Name:      entry.name,
+			Daily:     entry.daily,
+			Total:     entry.total,
+		})
+	}
+	sort.Slice(result.Rows, func(i, j int) bool {
+		if result.Rows[i].Total == result.Rows[j].Total {
+			return result.Rows[i].PersonKey < result.Rows[j].PersonKey
+		}
+		return result.Rows[i].Total > result.Rows[j].Total
+	})
+	return result, nil
+}
+
+// ListJiraActivity returns Jira events within requested interval.
+func (s *PostgresStore) ListJiraActivity(ctx context.Context, personKey string, from, to time.Time) ([]models.JiraActivityEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT issue_key,
+		       project_key,
+		       COALESCE(epic_key, ''),
+		       COALESCE(component, ''),
+		       person_key,
+		       COALESCE(person_name, ''),
+		       activity_type,
+		       occurred_at,
+		       COALESCE(details, '')
+		FROM jira_activity
+		WHERE ($1 = '' OR LOWER(person_key) = LOWER($1))
+		  AND occurred_at BETWEEN $2 AND $3
+		ORDER BY occurred_at ASC, project_key ASC
+	`, personKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var events []models.JiraActivityEvent
+	for rows.Next() {
+		var event models.JiraActivityEvent
+		var epic, component, name, details string
+		if err := rows.Scan(
+			&event.IssueKey,
+			&event.ProjectKey,
+			&epic,
+			&component,
+			&event.PersonKey,
+			&name,
+			&event.ActivityType,
+			&event.OccurredAt,
+			&details,
+		); err != nil {
+			return nil, err
+		}
+		if epic != "" {
+			event.EpicKey = epic
+		}
+		if component != "" {
+			event.Component = component
+		}
+		if name != "" {
+			event.PersonName = name
+		}
+		if details != "" {
+			event.Details = details
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
 // ListTeams returns all teams ordered by name.
 func (s *PostgresStore) ListTeams(ctx context.Context) ([]models.Team, error) {
 	rows, err := s.db.QueryContext(ctx, `
@@ -678,11 +897,50 @@ func joinProjectIDs(ids []int) string {
 	return strings.Join(parts, ",")
 }
 
+func parseStringList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	values := strings.Split(raw, ",")
+	result := make([]string, 0, len(values))
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		result = append(result, v)
+	}
+	return result
+}
+
+func joinStringList(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(values))
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		parts = append(parts, v)
+	}
+	return strings.Join(parts, ",")
+}
+
 func nullTime(t time.Time) any {
 	if t.IsZero() {
 		return nil
 	}
 	return t
+}
+
+func nullString(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return value
 }
 
 func scanPerson(rows interface {

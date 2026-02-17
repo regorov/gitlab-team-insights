@@ -21,10 +21,15 @@ export default function SettingsPage() {
   const [projectIds, setProjectIds] = useState('');
   const [groupId, setGroupId] = useState<number | ''>('');
   const [lookbackDays, setLookbackDays] = useState(30);
+  const [jiraBaseUrl, setJiraBaseUrl] = useState('');
+  const [jiraProjectKeys, setJiraProjectKeys] = useState('');
+  const [jiraEmail, setJiraEmail] = useState('');
+  const [jiraToken, setJiraToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [syncingGitLab, setSyncingGitLab] = useState(false);
+  const [syncingJira, setSyncingJira] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -36,6 +41,9 @@ export default function SettingsPage() {
         setProjectIds(response.projectIds.join(','));
         setGroupId(response.groupId ?? '');
         setLookbackDays(response.lookbackDays);
+        setJiraBaseUrl(response.jiraBaseUrl || '');
+        setJiraProjectKeys(response.jiraProjectKeys?.join(',') ?? '');
+        setJiraEmail(response.jiraEmail || '');
       })
       .finally(() => setLoading(false));
   }, []);
@@ -44,6 +52,11 @@ export default function SettingsPage() {
     .split(',')
     .map((value) => Number(value.trim()))
     .filter((value) => !Number.isNaN(value));
+
+  const parsedJiraProjects = jiraProjectKeys
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
 
   const handleSave = async () => {
     setSaving(true);
@@ -54,8 +67,14 @@ export default function SettingsPage() {
         projectIds: parsedProjects,
         groupId: typeof groupId === 'number' ? groupId : undefined,
         lookbackDays,
+        jiraBaseUrl: jiraBaseUrl || undefined,
+        jiraProjectKeys: parsedJiraProjects,
+        jiraEmail: jiraEmail || undefined,
+        jiraToken: jiraToken || undefined,
       });
       notifications.show({ title: 'Settings', message: 'Saved successfully', color: 'green' });
+      setToken('');
+      setJiraToken('');
     } catch (error) {
       notifications.show({ title: 'Settings', message: String(error), color: 'red' });
     } finally {
@@ -75,15 +94,27 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSync = async () => {
-    setSyncing(true);
+  const handleSyncGitLab = async () => {
+    setSyncingGitLab(true);
     try {
-      await api.triggerSync();
-      notifications.show({ title: 'Sync', message: 'Sync started', color: 'green' });
+      await api.triggerGitLabSync();
+      notifications.show({ title: 'Sync', message: 'GitLab sync started', color: 'green' });
     } catch (error) {
       notifications.show({ title: 'Sync', message: String(error), color: 'red' });
     } finally {
-      setSyncing(false);
+      setSyncingGitLab(false);
+    }
+  };
+
+  const handleSyncJira = async () => {
+    setSyncingJira(true);
+    try {
+      await api.triggerJiraSync();
+      notifications.show({ title: 'Sync', message: 'Jira sync started', color: 'green' });
+    } catch (error) {
+      notifications.show({ title: 'Sync', message: String(error), color: 'red' });
+    } finally {
+      setSyncingJira(false);
     }
   };
 
@@ -118,6 +149,21 @@ export default function SettingsPage() {
           min={1}
           onChange={(value) => typeof value === 'number' && setLookbackDays(value)}
         />
+        <Text fw={600} mt="sm">
+          Jira
+        </Text>
+        <TextInput label="Jira base URL" value={jiraBaseUrl} onChange={(event) => setJiraBaseUrl(event.currentTarget.value)} />
+        <TextInput
+          label="Jira project keys (comma separated)"
+          value={jiraProjectKeys}
+          onChange={(event) => setJiraProjectKeys(event.currentTarget.value)}
+        />
+        <TextInput label="Jira user email" value={jiraEmail} onChange={(event) => setJiraEmail(event.currentTarget.value)} />
+        <PasswordInput
+          label={settings.jiraHasToken ? 'Jira API token (leave blank to keep current)' : 'Jira API token'}
+          value={jiraToken}
+          onChange={(event) => setJiraToken(event.currentTarget.value)}
+        />
         <Group>
           <Button loading={saving} onClick={handleSave}>
             Save
@@ -125,8 +171,11 @@ export default function SettingsPage() {
           <Button variant="light" loading={testing} onClick={handleTestConnection}>
             Test connection
           </Button>
-          <Button variant="default" loading={syncing} onClick={handleSync}>
-            Sync now
+          <Button variant="default" loading={syncingGitLab} onClick={handleSyncGitLab}>
+            Sync GitLab
+          </Button>
+          <Button variant="default" loading={syncingJira} onClick={handleSyncJira}>
+            Sync Jira
           </Button>
         </Group>
         {settings.lastSync && (

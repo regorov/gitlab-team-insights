@@ -19,6 +19,9 @@ type Store interface {
 	RecordSync(ctx context.Context, status, message string) error
 	GetCommitCalendar(ctx context.Context, year, month int, projectID *int) (models.CommitCalendar, error)
 	GetPersonProjectCalendar(ctx context.Context, personKey string, year, month int) (models.ProjectCommitCalendar, error)
+	GetJiraMatrix(ctx context.Context, year, month int) (models.JiraMatrix, error)
+	ReplaceJiraActivity(ctx context.Context, events []models.JiraActivityEvent) error
+	ListJiraActivity(ctx context.Context, personKey string, from, to time.Time) ([]models.JiraActivityEvent, error)
 	ListTeams(ctx context.Context) ([]models.Team, error)
 	CreateTeam(ctx context.Context, team models.Team) (models.Team, error)
 	UpdateTeam(ctx context.Context, team models.Team) (models.Team, error)

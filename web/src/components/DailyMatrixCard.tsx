@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Card, Group, Loader, ScrollArea, Table, Text } from '@mantine/core';
+import { Button, Card, Group, Loader, Table, Text } from '@mantine/core';
 import { DateValue, MonthPickerInput } from '@mantine/dates';
 import dayjs from 'dayjs';
 import { Workbook } from 'exceljs';
@@ -166,7 +166,14 @@ export function DailyMatrixCard({ title, height = 400, downloadPrefix, fetchRepo
       </Group>
       {loading && <Loader />}
       {report && rows.length > 0 ? (
-        <ScrollArea h={height} maw="100%" styles={{ viewport: { overflow: 'auto' } }}>
+        <div
+          style={{
+            maxHeight: height,
+            maxWidth: '100%',
+            overflowX: 'auto',
+            overflowY: 'auto',
+          }}
+        >
           <Table stickyHeader striped highlightOnHover withTableBorder>
             <Table.Thead>
               <Table.Tr>
@@ -265,7 +272,7 @@ export function DailyMatrixCard({ title, height = 400, downloadPrefix, fetchRepo
               ))}
             </Table.Tbody>
           </Table>
-        </ScrollArea>
+        </div>
       ) : !loading ? (
         <Text c="dimmed">No data for selected month</Text>
       ) : null}

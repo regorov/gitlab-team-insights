@@ -11,6 +11,7 @@ import (
 
 	"github.com/regorov/gitlab-team-insights/backend/internal/config"
 	gitlabclient "github.com/regorov/gitlab-team-insights/backend/internal/gitlab"
+	jiraclient "github.com/regorov/gitlab-team-insights/backend/internal/jira"
 	"github.com/regorov/gitlab-team-insights/backend/internal/models"
 	"github.com/regorov/gitlab-team-insights/backend/internal/store"
 	"github.com/xanzy/go-gitlab"
@@ -37,6 +38,17 @@ func NewSyncService(cfg config.Config, st store.Store, logger *slog.Logger) *Syn
 
 // Run executes synchronization immediately.
 func (s *SyncService) Run(ctx context.Context) error {
+	if err := s.RunGitLab(ctx); err != nil {
+		return err
+	}
+	if err := s.RunJira(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RunGitLab triggers GitLab synchronization only.
+func (s *SyncService) RunGitLab(ctx context.Context) error {
 	settings, err := s.store.GetSettings(ctx)
 	if err != nil {
 		return err
@@ -89,6 +101,46 @@ func (s *SyncService) Run(ctx context.Context) error {
 	}
 
 	s.logger.Info("gitlab sync finished")
+	return nil
+}
+
+// RunJira triggers Jira synchronization only.
+func (s *SyncService) RunJira(ctx context.Context) error {
+	settings, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.syncJira(ctx, settings); err != nil {
+		_ = s.store.RecordSync(ctx, "jira-error", err.Error())
+		return err
+	}
+	return nil
+}
+
+func (s *SyncService) syncJira(ctx context.Context, settings models.Settings) error {
+	if settings.JiraBaseURL == "" || len(settings.JiraProjectKeys) == 0 || settings.JiraEmail == "" || settings.JiraToken == "" {
+		s.logger.Info("jira sync skipped; configuration incomplete")
+		return nil
+	}
+	client, err := jiraclient.New(settings.JiraBaseURL, settings.JiraEmail, settings.JiraToken, s.cfg.JiraRequestTimeout)
+	if err != nil {
+		return err
+	}
+
+	start := syncStartDate(time.Now().UTC())
+	s.logger.Info("jira sync started", "base_url", settings.JiraBaseURL, "projects", settings.JiraProjectKeys, "since", start)
+	events, err := client.FetchActivity(ctx, settings.JiraProjectKeys, start)
+	if err != nil {
+		return err
+	}
+	s.logger.Info("jira fetch complete", "events", len(events))
+	if err := s.store.ReplaceJiraActivity(ctx, events); err != nil {
+		return err
+	}
+	if err := s.store.RecordSync(ctx, "jira-success", fmt.Sprintf("jira events %d", len(events))); err != nil {
+		s.logger.Warn("record jira sync failed", "err", err)
+	}
+	s.logger.Info("jira sync finished", "events", len(events))
 	return nil
 }
 

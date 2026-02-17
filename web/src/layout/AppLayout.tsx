@@ -25,7 +25,8 @@ const navItems = [
   { label: 'Overview', to: '/', icon: IconGauge },
   { label: 'People', to: '/people', icon: IconUsers },
   { label: 'Projects', to: '/projects', icon: IconFolders },
-  { label: 'Reports', to: '/reports', icon: IconFileAnalytics },
+  { label: 'Reports (GitLab)', to: '/reports', icon: IconFileAnalytics },
+  { label: 'Reports (Jira)', to: '/reports/jira', icon: IconFileAnalytics },
   { label: 'Teams', to: '/teams', icon: IconUsersGroup },
   { label: 'Settings', to: '/settings', icon: IconSettings },
 ];
@@ -64,17 +65,21 @@ export default function AppLayout({ children }: Props) {
       </AppShell.Header>
       <AppShell.Navbar p="md">
         <AppShell.Section grow component={ScrollArea}>
-          {navItems.map((item) => (
-            <NavLink
-              key={item.to}
-              component={Link}
-              to={item.to}
-              label={item.label}
-              leftSection={<item.icon style={{ width: rem(16), height: rem(16) }} />}
-              active={location.pathname === item.to}
-              onClick={() => setOpened(false)}
-            />
-          ))}
+          {navItems.map((item) => {
+            const isActive =
+              location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
+            return (
+              <NavLink
+                key={item.to}
+                component={Link}
+                to={item.to}
+                label={item.label}
+                leftSection={<item.icon style={{ width: rem(16), height: rem(16) }} />}
+                active={isActive}
+                onClick={() => setOpened(false)}
+              />
+            );
+          })}
         </AppShell.Section>
         <AppShell.Section>
           <Group gap="xs" align="center">

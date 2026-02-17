@@ -4,6 +4,7 @@ import { Card, Group, Loader, Stack, Text, Anchor } from '@mantine/core';
 import { api } from '../api/client';
 import { PersonMetrics } from '../types';
 import { PersonProjectMatrixCard } from '../components/PersonProjectMatrixCard';
+import { JiraActivityCard } from '../components/JiraActivityCard';
 
 export default function PersonDetailsPage() {
   const { personId } = useParams();
@@ -54,6 +55,7 @@ export default function PersonDetailsPage() {
         </Stack>
       </Card>
       <PersonProjectMatrixCard personKey={person.personKey} />
+      <JiraActivityCard personKey={person.personKey} />
     </Stack>
   );
 }

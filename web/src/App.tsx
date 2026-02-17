@@ -7,6 +7,7 @@ import SettingsPage from './pages/Settings';
 import PersonDetailsPage from './pages/PersonDetails';
 import ProjectDetailsPage from './pages/ProjectDetails';
 import ReportsPage from './pages/Reports';
+import ReportsJiraPage from './pages/ReportsJira';
 import TeamsPage from './pages/Teams';
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:projectId" element={<ProjectDetailsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/reports/jira" element={<ReportsJiraPage />} />
         <Route path="/teams" element={<TeamsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Routes>

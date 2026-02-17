@@ -50,6 +50,10 @@ export interface SettingsResponse {
   groupId?: number;
   lookbackDays: number;
   hasToken: boolean;
+  jiraBaseUrl: string;
+  jiraProjectKeys: string[];
+  jiraEmail: string;
+  jiraHasToken: boolean;
   lastSync?: string;
 }
 
@@ -80,6 +84,49 @@ export interface ProjectCommitReport {
   month: number;
   days: number[];
   rows: ProjectCommitReportRow[];
+}
+
+export interface JiraReportRow {
+  personKey: string;
+  name: string;
+  daily: Record<number, number>;
+  total: number;
+}
+
+export interface JiraReport {
+  year: number;
+  month: number;
+  days: number[];
+  rows: JiraReportRow[];
+}
+
+export interface JiraActivityEvent {
+  issueKey: string;
+  projectKey: string;
+  epicKey?: string;
+  component?: string;
+  personKey: string;
+  personName?: string;
+  activityType: string;
+  occurredAt: string;
+  details?: string;
+}
+
+export interface JiraActivityDay {
+  date: string;
+  count: number;
+}
+
+export interface JiraActivitySummary {
+  byDate: JiraActivityDay[];
+  byType: Record<string, number>;
+  byProject: Record<string, number>;
+  total: number;
+}
+
+export interface JiraActivityResponse {
+  events: JiraActivityEvent[];
+  summary: JiraActivitySummary;
 }
 
 export interface Team {

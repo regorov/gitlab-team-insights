@@ -4,13 +4,17 @@ import "time"
 
 // Settings describes GitLab integration parameters.
 type Settings struct {
-	ID           int
-	BaseURL      string
-	Token        string
-	GroupID      int
-	ProjectIDs   []int
-	LookbackDays int
-	UpdatedAt    time.Time
+	ID              int
+	BaseURL         string
+	Token           string
+	GroupID         int
+	ProjectIDs      []int
+	LookbackDays    int
+	JiraBaseURL     string
+	JiraProjectKeys []string
+	JiraEmail       string
+	JiraToken       string
+	UpdatedAt       time.Time
 }
 
 // PersonMetrics aggregates activity for a GitLab contributor.
@@ -103,6 +107,55 @@ type ProjectCommitCalendar struct {
 	Month int                `json:"month"`
 	Days  []int              `json:"days"`
 	Rows  []ProjectCommitRow `json:"rows"`
+}
+
+// JiraMatrixRow aggregates Jira events for a person per day.
+type JiraMatrixRow struct {
+	PersonKey string      `json:"personKey"`
+	Name      string      `json:"name"`
+	Daily     map[int]int `json:"daily"`
+	Total     int         `json:"total"`
+}
+
+// JiraMatrix groups Jira activity rows for a month.
+type JiraMatrix struct {
+	Year  int             `json:"year"`
+	Month int             `json:"month"`
+	Days  []int           `json:"days"`
+	Rows  []JiraMatrixRow `json:"rows"`
+}
+
+// JiraActivityEvent represents a normalized Jira activity record.
+type JiraActivityEvent struct {
+	IssueKey     string    `json:"issueKey"`
+	ProjectKey   string    `json:"projectKey"`
+	EpicKey      string    `json:"epicKey,omitempty"`
+	Component    string    `json:"component,omitempty"`
+	PersonKey    string    `json:"personKey"`
+	PersonName   string    `json:"personName,omitempty"`
+	ActivityType string    `json:"activityType"`
+	OccurredAt   time.Time `json:"occurredAt"`
+	Details      string    `json:"details,omitempty"`
+}
+
+// JiraActivityDay aggregates activity counts per day.
+type JiraActivityDay struct {
+	Date  time.Time `json:"date"`
+	Count int       `json:"count"`
+}
+
+// JiraActivitySummary groups stats by different dimensions.
+type JiraActivitySummary struct {
+	ByDate    []JiraActivityDay `json:"byDate"`
+	ByType    map[string]int    `json:"byType"`
+	ByProject map[string]int    `json:"byProject"`
+	Total     int               `json:"total"`
+}
+
+// JiraActivityResponse wraps Jira events with summary.
+type JiraActivityResponse struct {
+	Events  []JiraActivityEvent `json:"events"`
+	Summary JiraActivitySummary `json:"summary"`
 }
 
 // Team represents a reference entity for grouping people.

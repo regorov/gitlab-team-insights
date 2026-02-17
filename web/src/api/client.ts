@@ -5,6 +5,8 @@ import {
   SettingsResponse,
   CommitReport,
   ProjectCommitReport,
+  JiraReport,
+  JiraActivityResponse,
   Team,
 } from '../types';
 
@@ -35,7 +37,17 @@ export const api = {
   getPeople: () => apiFetch<PersonMetrics[]>('/people'),
   getProjects: () => apiFetch<ProjectMetrics[]>('/projects'),
   getSettings: () => apiFetch<SettingsResponse>('/settings'),
-  saveSettings: (payload: { baseUrl: string; token?: string; projectIds: number[]; groupId?: number; lookbackDays: number }) =>
+  saveSettings: (payload: {
+    baseUrl: string;
+    token?: string;
+    projectIds: number[];
+    groupId?: number;
+    lookbackDays: number;
+    jiraBaseUrl?: string;
+    jiraProjectKeys?: string[];
+    jiraEmail?: string;
+    jiraToken?: string;
+  }) =>
     apiFetch('/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -45,8 +57,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  triggerSync: () =>
-    apiFetch<{ status: string }>('/sync', {
+  triggerGitLabSync: () =>
+    apiFetch<{ status: string }>('/sync/gitlab', {
+      method: 'POST',
+    }),
+  triggerJiraSync: () =>
+    apiFetch<{ status: string }>('/sync/jira', {
       method: 'POST',
     }),
   getCommitReport: (year: number, month: number, projectId?: number) => {
@@ -88,4 +104,12 @@ export const api = {
     apiFetch<ProjectCommitReport>(
       `/people/${encodeURIComponent(personKey)}/project-activity?year=${year}&month=${month}`,
     ),
+  getJiraActivity: (personKey: string, since: string, until: string) =>
+    apiFetch<JiraActivityResponse>(
+      `/jira/activity?personKey=${encodeURIComponent(personKey)}&since=${encodeURIComponent(
+        since,
+      )}&until=${encodeURIComponent(until)}`,
+    ),
+  getJiraReport: (year: number, month: number) =>
+    apiFetch<JiraReport>(`/reports/jira?year=${year}&month=${month}`),
 };

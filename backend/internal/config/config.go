@@ -13,6 +13,11 @@ type Config struct {
 	DefaultGitLabBaseURL string
 	AllowedOrigins       []string
 	GitLabRequestTimeout int
+	JiraBaseURL          string
+	JiraProjectKeys      []string
+	JiraUserEmail        string
+	JiraAPIToken         string
+	JiraRequestTimeout   int
 }
 
 // Load reads configuration from environment variables and applies defaults.
@@ -23,6 +28,11 @@ func Load() (Config, error) {
 		DefaultGitLabBaseURL: getEnv("GITLAB_BASE_URL", "https://gitlab.com"),
 		AllowedOrigins:       splitAndTrim(os.Getenv("ALLOWED_ORIGINS")),
 		GitLabRequestTimeout: getEnvInt("GITLAB_REQUEST_TIMEOUT", 60),
+		JiraBaseURL:          getEnv("JIRA_BASE_URL", ""),
+		JiraProjectKeys:      splitAndTrim(os.Getenv("JIRA_PROJECT_KEYS")),
+		JiraUserEmail:        getEnv("JIRA_EMAIL", ""),
+		JiraAPIToken:         getEnv("JIRA_API_TOKEN", ""),
+		JiraRequestTimeout:   getEnvInt("JIRA_REQUEST_TIMEOUT", 60),
 	}
 
 	if cfg.DatabaseURL == "" {

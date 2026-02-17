@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -58,11 +61,15 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 		api.Post("/people/{personKey}/team", handler.assignPersonTeam)
 		api.Post("/people/{personKey}/hidden", handler.setPersonHidden)
 		api.Post("/sync", handler.runSync)
+		api.Post("/sync/gitlab", handler.runSyncGitLab)
+		api.Post("/sync/jira", handler.runSyncJira)
 		api.Get("/overview", handler.getOverview)
 		api.Get("/people", handler.listPeople)
 		api.Get("/people/{personKey}/project-activity", handler.personProjectActivity)
 		api.Get("/projects", handler.listProjects)
+		api.Get("/jira/activity", handler.getJiraActivity)
 		api.Get("/reports/commits", handler.commitReport)
+		api.Get("/reports/jira", handler.jiraReport)
 		api.Get("/export/people", handler.exportPeople)
 		api.Get("/export/projects", handler.exportProjects)
 	})
@@ -93,23 +100,35 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 	if projectIDs == nil {
 		projectIDs = []int{}
 	}
+	jiraProjects := settings.JiraProjectKeys
+	if jiraProjects == nil {
+		jiraProjects = []string{}
+	}
 	resp := map[string]any{
-		"baseUrl":      settings.BaseURL,
-		"projectIds":   projectIDs,
-		"groupId":      settings.GroupID,
-		"lookbackDays": settings.LookbackDays,
-		"hasToken":     settings.Token != "",
-		"lastSync":     lastSync,
+		"baseUrl":         settings.BaseURL,
+		"projectIds":      projectIDs,
+		"groupId":         settings.GroupID,
+		"lookbackDays":    settings.LookbackDays,
+		"hasToken":        settings.Token != "",
+		"jiraBaseUrl":     settings.JiraBaseURL,
+		"jiraProjectKeys": jiraProjects,
+		"jiraEmail":       settings.JiraEmail,
+		"jiraHasToken":    settings.JiraToken != "",
+		"lastSync":        lastSync,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 type settingsRequest struct {
-	BaseURL      string `json:"baseUrl"`
-	Token        string `json:"token"`
-	GroupID      int    `json:"groupId"`
-	ProjectIDs   []int  `json:"projectIds"`
-	LookbackDays int    `json:"lookbackDays"`
+	BaseURL         string   `json:"baseUrl"`
+	Token           string   `json:"token"`
+	GroupID         int      `json:"groupId"`
+	ProjectIDs      []int    `json:"projectIds"`
+	LookbackDays    int      `json:"lookbackDays"`
+	JiraBaseURL     string   `json:"jiraBaseUrl"`
+	JiraEmail       string   `json:"jiraEmail"`
+	JiraToken       string   `json:"jiraToken"`
+	JiraProjectKeys []string `json:"jiraProjectKeys"`
 }
 
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +157,18 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if payload.GroupID >= 0 {
 		settings.GroupID = payload.GroupID
+	}
+	if payload.JiraBaseURL != "" {
+		settings.JiraBaseURL = payload.JiraBaseURL
+	}
+	if payload.JiraEmail != "" {
+		settings.JiraEmail = payload.JiraEmail
+	}
+	if payload.JiraToken != "" {
+		settings.JiraToken = payload.JiraToken
+	}
+	if payload.JiraProjectKeys != nil {
+		settings.JiraProjectKeys = payload.JiraProjectKeys
 	}
 	if err := h.store.UpsertSettings(r.Context(), settings); err != nil {
 		httpError(w, err)
@@ -182,6 +213,22 @@ func (h *Handler) runSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "sync-started"})
 }
 
+func (h *Handler) runSyncGitLab(w http.ResponseWriter, r *http.Request) {
+	if err := h.syncService.RunGitLab(r.Context()); err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "gitlab-sync-started"})
+}
+
+func (h *Handler) runSyncJira(w http.ResponseWriter, r *http.Request) {
+	if err := h.syncService.RunJira(r.Context()); err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "jira-sync-started"})
+}
+
 func (h *Handler) getOverview(w http.ResponseWriter, r *http.Request) {
 	days := 30
 	if v := r.URL.Query().Get("days"); v != "" {
@@ -215,6 +262,72 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, projects)
 }
 
+func (h *Handler) getJiraActivity(w http.ResponseWriter, r *http.Request) {
+	personKey := r.URL.Query().Get("personKey")
+	if personKey == "" {
+		httpError(w, errBadRequest("person key is required"))
+		return
+	}
+	since, err := parseDate(r.URL.Query().Get("since"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid since date"))
+		return
+	}
+	until, err := parseDate(r.URL.Query().Get("until"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid until date"))
+		return
+	}
+	if since.IsZero() {
+		since = time.Now().AddDate(0, 0, -30)
+	}
+	if until.IsZero() {
+		until = time.Now()
+	}
+	if since.After(until) {
+		httpError(w, errBadRequest("since must be before until"))
+		return
+	}
+	events, err := h.store.ListJiraActivity(r.Context(), personKey, since, until)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+
+	byDate := map[string]int{}
+	byType := map[string]int{}
+	byProject := map[string]int{}
+	for _, event := range events {
+		key := truncateDay(event.OccurredAt).Format("2006-01-02")
+		byDate[key]++
+		byType[event.ActivityType]++
+		byProject[event.ProjectKey]++
+	}
+
+	var days []models.JiraActivityDay
+	for dateStr, count := range byDate {
+		t, _ := time.Parse("2006-01-02", dateStr)
+		days = append(days, models.JiraActivityDay{
+			Date:  t,
+			Count: count,
+		})
+	}
+	sort.Slice(days, func(i, j int) bool {
+		return days[i].Date.Before(days[j].Date)
+	})
+
+	response := models.JiraActivityResponse{
+		Events: events,
+		Summary: models.JiraActivitySummary{
+			ByDate:    days,
+			ByType:    byType,
+			ByProject: byProject,
+			Total:     len(events),
+		},
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func (h *Handler) personProjectActivity(w http.ResponseWriter, r *http.Request) {
 	personKey := chi.URLParam(r, "personKey")
 	if personKey == "" {
@@ -245,6 +358,17 @@ func (h *Handler) commitReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	report, err := h.store.GetCommitCalendar(r.Context(), year, month, projectID)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) jiraReport(w http.ResponseWriter, r *http.Request) {
+	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
+	report, err := h.store.GetJiraMatrix(r.Context(), year, month)
 	if err != nil {
 		httpError(w, err)
 		return
@@ -485,4 +609,26 @@ func httpError(w http.ResponseWriter, err error) {
 
 func httpErrorStatus(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func parseDate(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	layouts := []string{
+		"2006-01-02",
+		time.RFC3339,
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, value); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unable to parse date %q", value)
+}
+
+func truncateDay(t time.Time) time.Time {
+	year, month, day := t.Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
