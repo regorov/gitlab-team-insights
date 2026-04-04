@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,9 +22,12 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	authHeader string
+	logger     *slog.Logger
 }
 
-// New creates a Jira API client using basic auth (email + PAT).
+// New creates a Jira API client.
+// For Jira Cloud: provide email + API token (uses Basic auth).
+// For Jira Data Center / Server with a Personal Access Token: leave email empty and provide the PAT as token (uses Bearer auth).
 func New(baseURL, email, token string, timeoutSeconds int) (*Client, error) {
 	if baseURL == "" {
 		return nil, fmt.Errorf("jira base URL is required")
@@ -32,16 +36,26 @@ func New(baseURL, email, token string, timeoutSeconds int) (*Client, error) {
 		baseURL = "https://" + baseURL
 	}
 	baseURL = strings.TrimSuffix(baseURL, "/")
-	if email == "" || token == "" {
+	if token == "" {
 		return nil, fmt.Errorf("jira credentials are required")
 	}
-	auth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", email, token)))
+	email = strings.TrimSpace(email)
+	var authHeader string
+	if email == "" {
+		// Jira Data Center / Server: Personal Access Token via Bearer auth.
+		authHeader = "Bearer " + token
+	} else {
+		// Jira Cloud: Basic auth with email:token.
+		auth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", email, token)))
+		authHeader = "Basic " + auth
+	}
 	client := &Client{
 		baseURL: baseURL,
 		httpClient: &http.Client{
 			Timeout: time.Duration(timeoutSeconds) * time.Second,
 		},
-		authHeader: "Basic " + auth,
+		authHeader: authHeader,
+		logger:     slog.Default(),
 	}
 	return client, nil
 }
@@ -83,6 +97,8 @@ func (c *Client) fetchProjectActivity(ctx context.Context, projectKey string, si
 		}
 		req.Header.Set("Authorization", c.authHeader)
 		req.Header.Set("Accept", "application/json")
+
+		c.logger.Info("jira http request", "url", req.URL.String(), "headers", req.Header)
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {

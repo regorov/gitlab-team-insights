@@ -25,11 +25,16 @@ export default function SettingsPage() {
   const [jiraProjectKeys, setJiraProjectKeys] = useState('');
   const [jiraEmail, setJiraEmail] = useState('');
   const [jiraToken, setJiraToken] = useState('');
+  const [confluenceBaseUrl, setConfluenceBaseUrl] = useState('');
+  const [confluenceSpaces, setConfluenceSpaces] = useState('');
+  const [confluenceEmail, setConfluenceEmail] = useState('');
+  const [confluenceToken, setConfluenceToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [syncingGitLab, setSyncingGitLab] = useState(false);
   const [syncingJira, setSyncingJira] = useState(false);
+  const [syncingConfluence, setSyncingConfluence] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -44,6 +49,9 @@ export default function SettingsPage() {
         setJiraBaseUrl(response.jiraBaseUrl || '');
         setJiraProjectKeys(response.jiraProjectKeys?.join(',') ?? '');
         setJiraEmail(response.jiraEmail || '');
+        setConfluenceBaseUrl(response.confluenceBaseUrl || '');
+        setConfluenceSpaces(response.confluenceSpaceKeys?.join(',') ?? '');
+        setConfluenceEmail(response.confluenceEmail || '');
       })
       .finally(() => setLoading(false));
   }, []);
@@ -54,6 +62,11 @@ export default function SettingsPage() {
     .filter((value) => !Number.isNaN(value));
 
   const parsedJiraProjects = jiraProjectKeys
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+
+  const parsedConfluenceSpaces = confluenceSpaces
     .split(',')
     .map((value) => value.trim())
     .filter((value) => value.length > 0);
@@ -71,10 +84,15 @@ export default function SettingsPage() {
         jiraProjectKeys: parsedJiraProjects,
         jiraEmail: jiraEmail || undefined,
         jiraToken: jiraToken || undefined,
+        confluenceBaseUrl: confluenceBaseUrl || undefined,
+        confluenceSpaceKeys: parsedConfluenceSpaces,
+        confluenceEmail: confluenceEmail || undefined,
+        confluenceToken: confluenceToken || undefined,
       });
       notifications.show({ title: 'Settings', message: 'Saved successfully', color: 'green' });
       setToken('');
       setJiraToken('');
+      setConfluenceToken('');
     } catch (error) {
       notifications.show({ title: 'Settings', message: String(error), color: 'red' });
     } finally {
@@ -118,6 +136,18 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSyncConfluence = async () => {
+    setSyncingConfluence(true);
+    try {
+      await api.triggerConfluenceSync();
+      notifications.show({ title: 'Sync', message: 'Confluence sync started', color: 'green' });
+    } catch (error) {
+      notifications.show({ title: 'Sync', message: String(error), color: 'red' });
+    } finally {
+      setSyncingConfluence(false);
+    }
+  };
+
   if (loading || !settings) {
     return <Loader />;
   }
@@ -158,11 +188,34 @@ export default function SettingsPage() {
           value={jiraProjectKeys}
           onChange={(event) => setJiraProjectKeys(event.currentTarget.value)}
         />
-        <TextInput label="Jira user email" value={jiraEmail} onChange={(event) => setJiraEmail(event.currentTarget.value)} />
+        <TextInput label="Jira user email (Jira Cloud only; leave blank for Jira DC/Server PAT)" value={jiraEmail} onChange={(event) => setJiraEmail(event.currentTarget.value)} />
         <PasswordInput
           label={settings.jiraHasToken ? 'Jira API token (leave blank to keep current)' : 'Jira API token'}
           value={jiraToken}
           onChange={(event) => setJiraToken(event.currentTarget.value)}
+        />
+        <Text fw={600} mt="sm">
+          Confluence
+        </Text>
+        <TextInput
+          label="Confluence base URL"
+          value={confluenceBaseUrl}
+          onChange={(event) => setConfluenceBaseUrl(event.currentTarget.value)}
+        />
+        <TextInput
+          label="Confluence space keys (comma separated)"
+          value={confluenceSpaces}
+          onChange={(event) => setConfluenceSpaces(event.currentTarget.value)}
+        />
+        <TextInput
+          label="Confluence user email (Confluence Cloud only; leave blank for DC/Server PAT)"
+          value={confluenceEmail}
+          onChange={(event) => setConfluenceEmail(event.currentTarget.value)}
+        />
+        <PasswordInput
+          label={settings.confluenceHasToken ? 'Confluence API token (leave blank to keep current)' : 'Confluence API token'}
+          value={confluenceToken}
+          onChange={(event) => setConfluenceToken(event.currentTarget.value)}
         />
         <Group>
           <Button loading={saving} onClick={handleSave}>
@@ -176,6 +229,9 @@ export default function SettingsPage() {
           </Button>
           <Button variant="default" loading={syncingJira} onClick={handleSyncJira}>
             Sync Jira
+          </Button>
+          <Button variant="default" loading={syncingConfluence} onClick={handleSyncConfluence}>
+            Sync Confluence
           </Button>
         </Group>
         {settings.lastSync && (

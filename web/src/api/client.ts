@@ -8,6 +8,7 @@ import {
   JiraReport,
   JiraActivityResponse,
   Team,
+  ConfluenceMatrix,
 } from '../types';
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080/api';
@@ -47,6 +48,10 @@ export const api = {
     jiraProjectKeys?: string[];
     jiraEmail?: string;
     jiraToken?: string;
+    confluenceBaseUrl?: string;
+    confluenceSpaceKeys?: string[];
+    confluenceEmail?: string;
+    confluenceToken?: string;
   }) =>
     apiFetch('/settings', {
       method: 'POST',
@@ -63,6 +68,10 @@ export const api = {
     }),
   triggerJiraSync: () =>
     apiFetch<{ status: string }>('/sync/jira', {
+      method: 'POST',
+    }),
+  triggerConfluenceSync: () =>
+    apiFetch<{ status: string }>('/sync/confluence', {
       method: 'POST',
     }),
   getCommitReport: (year: number, month: number, projectId?: number) => {
@@ -112,4 +121,6 @@ export const api = {
     ),
   getJiraReport: (year: number, month: number) =>
     apiFetch<JiraReport>(`/reports/jira?year=${year}&month=${month}`),
+  getConfluenceReport: (year: number, month: number) =>
+    apiFetch<ConfluenceMatrix>(`/reports/confluence?year=${year}&month=${month}`),
 };

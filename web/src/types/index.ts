@@ -54,6 +54,10 @@ export interface SettingsResponse {
   jiraProjectKeys: string[];
   jiraEmail: string;
   jiraHasToken: boolean;
+  confluenceBaseUrl: string;
+  confluenceSpaceKeys: string[];
+  confluenceEmail: string;
+  confluenceHasToken: boolean;
   lastSync?: string;
 }
 
@@ -98,6 +102,20 @@ export interface JiraReport {
   month: number;
   days: number[];
   rows: JiraReportRow[];
+}
+
+export interface ConfluenceReportRow {
+  personKey: string;
+  name: string;
+  daily: Record<number, number>;
+  total: number;
+}
+
+export interface ConfluenceMatrix {
+  year: number;
+  month: number;
+  days: number[];
+  rows: ConfluenceReportRow[];
 }
 
 export interface JiraActivityEvent {

@@ -4,17 +4,21 @@ import "time"
 
 // Settings describes GitLab integration parameters.
 type Settings struct {
-	ID              int
-	BaseURL         string
-	Token           string
-	GroupID         int
-	ProjectIDs      []int
-	LookbackDays    int
-	JiraBaseURL     string
-	JiraProjectKeys []string
-	JiraEmail       string
-	JiraToken       string
-	UpdatedAt       time.Time
+	ID                  int
+	BaseURL             string
+	Token               string
+	GroupID             int
+	ProjectIDs          []int
+	LookbackDays        int
+	JiraBaseURL         string
+	JiraProjectKeys     []string
+	JiraEmail           string
+	JiraToken           string
+	ConfluenceBaseURL   string
+	ConfluenceSpaceKeys []string
+	ConfluenceEmail     string
+	ConfluenceToken     string
+	UpdatedAt           time.Time
 }
 
 // PersonMetrics aggregates activity for a GitLab contributor.
@@ -156,6 +160,31 @@ type JiraActivitySummary struct {
 type JiraActivityResponse struct {
 	Events  []JiraActivityEvent `json:"events"`
 	Summary JiraActivitySummary `json:"summary"`
+}
+
+type ConfluenceActivityEvent struct {
+	ContentID    string    `json:"contentId"`
+	ContentType  string    `json:"contentType"`
+	SpaceKey     string    `json:"spaceKey"`
+	PersonKey    string    `json:"personKey"`
+	PersonName   string    `json:"personName,omitempty"`
+	ActivityType string    `json:"activityType"`
+	OccurredAt   time.Time `json:"occurredAt"`
+	Details      string    `json:"details,omitempty"`
+}
+
+type ConfluenceMatrixRow struct {
+	PersonKey string      `json:"personKey"`
+	Name      string      `json:"name"`
+	Daily     map[int]int `json:"daily"`
+	Total     int         `json:"total"`
+}
+
+type ConfluenceMatrix struct {
+	Year  int                   `json:"year"`
+	Month int                   `json:"month"`
+	Days  []int                 `json:"days"`
+	Rows  []ConfluenceMatrixRow `json:"rows"`
 }
 
 // Team represents a reference entity for grouping people.

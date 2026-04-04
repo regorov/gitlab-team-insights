@@ -61,6 +61,7 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 		api.Post("/people/{personKey}/team", handler.assignPersonTeam)
 		api.Post("/people/{personKey}/hidden", handler.setPersonHidden)
 		api.Post("/sync", handler.runSync)
+		api.Post("/sync/confluence", handler.runSyncConfluence)
 		api.Post("/sync/gitlab", handler.runSyncGitLab)
 		api.Post("/sync/jira", handler.runSyncJira)
 		api.Get("/overview", handler.getOverview)
@@ -70,6 +71,7 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 		api.Get("/jira/activity", handler.getJiraActivity)
 		api.Get("/reports/commits", handler.commitReport)
 		api.Get("/reports/jira", handler.jiraReport)
+		api.Get("/reports/confluence", handler.confluenceReport)
 		api.Get("/export/people", handler.exportPeople)
 		api.Get("/export/projects", handler.exportProjects)
 	})
@@ -104,31 +106,43 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 	if jiraProjects == nil {
 		jiraProjects = []string{}
 	}
+	confluenceSpaces := settings.ConfluenceSpaceKeys
+	if confluenceSpaces == nil {
+		confluenceSpaces = []string{}
+	}
 	resp := map[string]any{
-		"baseUrl":         settings.BaseURL,
-		"projectIds":      projectIDs,
-		"groupId":         settings.GroupID,
-		"lookbackDays":    settings.LookbackDays,
-		"hasToken":        settings.Token != "",
-		"jiraBaseUrl":     settings.JiraBaseURL,
-		"jiraProjectKeys": jiraProjects,
-		"jiraEmail":       settings.JiraEmail,
-		"jiraHasToken":    settings.JiraToken != "",
-		"lastSync":        lastSync,
+		"baseUrl":             settings.BaseURL,
+		"projectIds":          projectIDs,
+		"groupId":             settings.GroupID,
+		"lookbackDays":        settings.LookbackDays,
+		"hasToken":            settings.Token != "",
+		"jiraBaseUrl":         settings.JiraBaseURL,
+		"jiraProjectKeys":     jiraProjects,
+		"jiraEmail":           settings.JiraEmail,
+		"jiraHasToken":        settings.JiraToken != "",
+		"confluenceBaseUrl":   settings.ConfluenceBaseURL,
+		"confluenceSpaceKeys": confluenceSpaces,
+		"confluenceEmail":     settings.ConfluenceEmail,
+		"confluenceHasToken":  settings.ConfluenceToken != "",
+		"lastSync":            lastSync,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 type settingsRequest struct {
-	BaseURL         string   `json:"baseUrl"`
-	Token           string   `json:"token"`
-	GroupID         int      `json:"groupId"`
-	ProjectIDs      []int    `json:"projectIds"`
-	LookbackDays    int      `json:"lookbackDays"`
-	JiraBaseURL     string   `json:"jiraBaseUrl"`
-	JiraEmail       string   `json:"jiraEmail"`
-	JiraToken       string   `json:"jiraToken"`
-	JiraProjectKeys []string `json:"jiraProjectKeys"`
+	BaseURL             string   `json:"baseUrl"`
+	Token               string   `json:"token"`
+	GroupID             int      `json:"groupId"`
+	ProjectIDs          []int    `json:"projectIds"`
+	LookbackDays        int      `json:"lookbackDays"`
+	JiraBaseURL         string   `json:"jiraBaseUrl"`
+	JiraEmail           string   `json:"jiraEmail"`
+	JiraToken           string   `json:"jiraToken"`
+	JiraProjectKeys     []string `json:"jiraProjectKeys"`
+	ConfluenceBaseURL   string   `json:"confluenceBaseUrl"`
+	ConfluenceEmail     string   `json:"confluenceEmail"`
+	ConfluenceToken     string   `json:"confluenceToken"`
+	ConfluenceSpaceKeys []string `json:"confluenceSpaceKeys"`
 }
 
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +183,18 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if payload.JiraProjectKeys != nil {
 		settings.JiraProjectKeys = payload.JiraProjectKeys
+	}
+	if payload.ConfluenceBaseURL != "" {
+		settings.ConfluenceBaseURL = payload.ConfluenceBaseURL
+	}
+	if payload.ConfluenceEmail != "" {
+		settings.ConfluenceEmail = payload.ConfluenceEmail
+	}
+	if payload.ConfluenceToken != "" {
+		settings.ConfluenceToken = payload.ConfluenceToken
+	}
+	if payload.ConfluenceSpaceKeys != nil {
+		settings.ConfluenceSpaceKeys = payload.ConfluenceSpaceKeys
 	}
 	if err := h.store.UpsertSettings(r.Context(), settings); err != nil {
 		httpError(w, err)
@@ -369,6 +395,17 @@ func (h *Handler) jiraReport(w http.ResponseWriter, r *http.Request) {
 	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
 	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
 	report, err := h.store.GetJiraMatrix(r.Context(), year, month)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) confluenceReport(w http.ResponseWriter, r *http.Request) {
+	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
+	report, err := h.store.GetConfluenceMatrix(r.Context(), year, month)
 	if err != nil {
 		httpError(w, err)
 		return
@@ -631,4 +668,12 @@ func parseDate(value string) (time.Time, error) {
 func truncateDay(t time.Time) time.Time {
 	year, month, day := t.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+func (h *Handler) runSyncConfluence(w http.ResponseWriter, r *http.Request) {
+	if err := h.syncService.RunConfluence(r.Context()); err != nil {
+		httpError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "confluence-sync-started"})
 }

@@ -27,6 +27,7 @@ const navItems = [
   { label: 'Projects', to: '/projects', icon: IconFolders },
   { label: 'Reports (GitLab)', to: '/reports', icon: IconFileAnalytics },
   { label: 'Reports (Jira)', to: '/reports/jira', icon: IconFileAnalytics },
+  { label: 'Reports (Confluence)', to: '/reports/confluence', icon: IconFileAnalytics },
   { label: 'Teams', to: '/teams', icon: IconUsersGroup },
   { label: 'Settings', to: '/settings', icon: IconSettings },
 ];

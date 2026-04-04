@@ -8,31 +8,41 @@ import (
 
 // Config contains runtime configuration for the backend service.
 type Config struct {
-	HTTPAddr             string
-	DatabaseURL          string
-	DefaultGitLabBaseURL string
-	AllowedOrigins       []string
-	GitLabRequestTimeout int
-	JiraBaseURL          string
-	JiraProjectKeys      []string
-	JiraUserEmail        string
-	JiraAPIToken         string
-	JiraRequestTimeout   int
+	HTTPAddr                 string
+	DatabaseURL              string
+	DefaultGitLabBaseURL     string
+	AllowedOrigins           []string
+	GitLabRequestTimeout     int
+	JiraBaseURL              string
+	JiraProjectKeys          []string
+	JiraUserEmail            string
+	JiraAPIToken             string
+	JiraRequestTimeout       int
+	ConfluenceBaseURL        string
+	ConfluenceSpaceKeys      []string
+	ConfluenceUserEmail      string
+	ConfluenceAPIToken       string
+	ConfluenceRequestTimeout int
 }
 
 // Load reads configuration from environment variables and applies defaults.
 func Load() (Config, error) {
 	cfg := Config{
-		HTTPAddr:             getEnv("HTTP_ADDR", ":8080"),
-		DatabaseURL:          getEnv("DATABASE_URL", "postgres://postgres:postgres@db:5432/gitlab_insights?sslmode=disable"),
-		DefaultGitLabBaseURL: getEnv("GITLAB_BASE_URL", "https://gitlab.com"),
-		AllowedOrigins:       splitAndTrim(os.Getenv("ALLOWED_ORIGINS")),
-		GitLabRequestTimeout: getEnvInt("GITLAB_REQUEST_TIMEOUT", 60),
-		JiraBaseURL:          getEnv("JIRA_BASE_URL", ""),
-		JiraProjectKeys:      splitAndTrim(os.Getenv("JIRA_PROJECT_KEYS")),
-		JiraUserEmail:        getEnv("JIRA_EMAIL", ""),
-		JiraAPIToken:         getEnv("JIRA_API_TOKEN", ""),
-		JiraRequestTimeout:   getEnvInt("JIRA_REQUEST_TIMEOUT", 60),
+		HTTPAddr:                 getEnv("HTTP_ADDR", ":8080"),
+		DatabaseURL:              getEnv("DATABASE_URL", "postgres://postgres:postgres@db:5432/gitlab_insights?sslmode=disable"),
+		DefaultGitLabBaseURL:     getEnv("GITLAB_BASE_URL", "https://gitlab.com"),
+		AllowedOrigins:           splitAndTrim(os.Getenv("ALLOWED_ORIGINS")),
+		GitLabRequestTimeout:     getEnvInt("GITLAB_REQUEST_TIMEOUT", 60),
+		JiraBaseURL:              getEnv("JIRA_BASE_URL", ""),
+		JiraProjectKeys:          splitAndTrim(os.Getenv("JIRA_PROJECT_KEYS")),
+		JiraUserEmail:            getEnv("JIRA_EMAIL", ""),
+		JiraAPIToken:             getEnv("JIRA_API_TOKEN", ""),
+		JiraRequestTimeout:       getEnvInt("JIRA_REQUEST_TIMEOUT", 60),
+		ConfluenceBaseURL:        getEnv("CONFLUENCE_BASE_URL", ""),
+		ConfluenceSpaceKeys:      splitAndTrim(os.Getenv("CONFLUENCE_SPACE_KEYS")),
+		ConfluenceUserEmail:      getEnv("CONFLUENCE_EMAIL", ""),
+		ConfluenceAPIToken:       getEnv("CONFLUENCE_API_TOKEN", ""),
+		ConfluenceRequestTimeout: getEnvInt("CONFLUENCE_REQUEST_TIMEOUT", 60),
 	}
 
 	if cfg.DatabaseURL == "" {

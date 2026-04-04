@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/regorov/gitlab-team-insights/backend/internal/config"
+	confluenceclient "github.com/regorov/gitlab-team-insights/backend/internal/confluence"
 	gitlabclient "github.com/regorov/gitlab-team-insights/backend/internal/gitlab"
 	jiraclient "github.com/regorov/gitlab-team-insights/backend/internal/jira"
 	"github.com/regorov/gitlab-team-insights/backend/internal/models"
@@ -42,6 +43,9 @@ func (s *SyncService) Run(ctx context.Context) error {
 		return err
 	}
 	if err := s.RunJira(ctx); err != nil {
+		return err
+	}
+	if err := s.RunConfluence(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -106,10 +110,13 @@ func (s *SyncService) RunGitLab(ctx context.Context) error {
 
 // RunJira triggers Jira synchronization only.
 func (s *SyncService) RunJira(ctx context.Context) error {
+	s.logger.Info("RunJira called")
 	settings, err := s.store.GetSettings(ctx)
 	if err != nil {
+		s.logger.Error("RunJira: failed to get settings", "err", err)
 		return err
 	}
+	s.logger.Info("RunJira: settings loaded", "jira_base_url", settings.JiraBaseURL, "jira_email", settings.JiraEmail, "has_token", settings.JiraToken != "", "project_keys", settings.JiraProjectKeys)
 	if err := s.syncJira(ctx, settings); err != nil {
 		_ = s.store.RecordSync(ctx, "jira-error", err.Error())
 		return err
@@ -118,8 +125,8 @@ func (s *SyncService) RunJira(ctx context.Context) error {
 }
 
 func (s *SyncService) syncJira(ctx context.Context, settings models.Settings) error {
-	if settings.JiraBaseURL == "" || len(settings.JiraProjectKeys) == 0 || settings.JiraEmail == "" || settings.JiraToken == "" {
-		s.logger.Info("jira sync skipped; configuration incomplete")
+	if settings.JiraBaseURL == "" || len(settings.JiraProjectKeys) == 0 || settings.JiraToken == "" {
+		s.logger.Info("jira sync skipped; configuration incomplete", "base_url", settings.JiraBaseURL, "project_keys", settings.JiraProjectKeys, "has_token", settings.JiraToken != "")
 		return nil
 	}
 	client, err := jiraclient.New(settings.JiraBaseURL, settings.JiraEmail, settings.JiraToken, s.cfg.JiraRequestTimeout)
@@ -127,7 +134,10 @@ func (s *SyncService) syncJira(ctx context.Context, settings models.Settings) er
 		return err
 	}
 
-	start := syncStartDate(time.Now().UTC())
+	start, err := s.lastJiraSince(ctx)
+	if err != nil {
+		return err
+	}
 	s.logger.Info("jira sync started", "base_url", settings.JiraBaseURL, "projects", settings.JiraProjectKeys, "since", start)
 	events, err := client.FetchActivity(ctx, settings.JiraProjectKeys, start)
 	if err != nil {
@@ -142,6 +152,72 @@ func (s *SyncService) syncJira(ctx context.Context, settings models.Settings) er
 	}
 	s.logger.Info("jira sync finished", "events", len(events))
 	return nil
+}
+
+func (s *SyncService) RunConfluence(ctx context.Context) error {
+	settings, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.syncConfluence(ctx, settings); err != nil {
+		_ = s.store.RecordSync(ctx, "confluence-error", err.Error())
+		return err
+	}
+	return nil
+}
+
+func (s *SyncService) syncConfluence(ctx context.Context, settings models.Settings) error {
+	if settings.ConfluenceBaseURL == "" || len(settings.ConfluenceSpaceKeys) == 0 || settings.ConfluenceToken == "" {
+		s.logger.Info("confluence sync skipped; configuration incomplete")
+		return nil
+	}
+	client, err := confluenceclient.New(settings.ConfluenceBaseURL, settings.ConfluenceEmail, settings.ConfluenceToken, s.cfg.ConfluenceRequestTimeout)
+	if err != nil {
+		return err
+	}
+	start, err := s.lastConfluenceSince(ctx)
+	if err != nil {
+		return err
+	}
+	s.logger.Info("confluence sync started", "base_url", settings.ConfluenceBaseURL, "spaces", settings.ConfluenceSpaceKeys, "since", start)
+	events, err := client.FetchActivity(ctx, settings.ConfluenceSpaceKeys, start, s.logger)
+	if err != nil {
+		return err
+	}
+	if err := s.store.ReplaceConfluenceActivity(ctx, events); err != nil {
+		return err
+	}
+	if err := s.store.RecordSync(ctx, "confluence-success", fmt.Sprintf("confluence events %d", len(events))); err != nil {
+		s.logger.Warn("record confluence sync failed", "err", err)
+	}
+	s.logger.Info("confluence sync finished", "events", len(events))
+	return nil
+}
+
+// lastJiraSince returns the incremental start time for Jira sync:
+// the occurred_at of the latest stored event, or the default start date on first run.
+func (s *SyncService) lastJiraSince(ctx context.Context) (time.Time, error) {
+	last, err := s.store.GetLastJiraEventTime(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !last.IsZero() {
+		return last, nil
+	}
+	return syncStartDate(time.Now().UTC()), nil
+}
+
+// lastConfluenceSince returns the incremental start time for Confluence sync:
+// the occurred_at of the latest stored event, or the default start date on first run.
+func (s *SyncService) lastConfluenceSince(ctx context.Context) (time.Time, error) {
+	last, err := s.store.GetLastConfluenceEventTime(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !last.IsZero() {
+		return last, nil
+	}
+	return syncStartDate(time.Now().UTC()), nil
 }
 
 func syncStartDate(now time.Time) time.Time {
