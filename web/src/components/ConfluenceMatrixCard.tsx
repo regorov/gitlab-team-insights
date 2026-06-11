@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { api } from '../api/client';
-import { ConfluenceMatrix, DailyMatrixReport } from '../types';
-import { DailyMatrixCard } from './DailyMatrixCard';
+import { ConfluenceMatrix } from '../types';
+import { DailyMatrixCard, DailyMatrixReport } from './DailyMatrixCard';
 
 function toDailyMatrix(report: ConfluenceMatrix): DailyMatrixReport {
   return {

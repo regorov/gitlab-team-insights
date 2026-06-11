@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/regorov/gitlab-team-insights/backend/internal/config"
@@ -23,6 +24,9 @@ type SyncService struct {
 	cfg    config.Config
 	store  store.Store
 	logger *slog.Logger
+
+	mu      sync.Mutex // guards running
+	running bool
 }
 
 // NewSyncService creates a service bound to the store.
@@ -37,12 +41,70 @@ func NewSyncService(cfg config.Config, st store.Store, logger *slog.Logger) *Syn
 	}
 }
 
+// RunInBackground starts a sync detached from the caller's request context.
+//
+// Sync runs (a full GitLab group + paginated Jira/Confluence pull) routinely
+// take minutes. When they ran inline on the HTTP request, a browser/proxy
+// timeout cancelled r.Context() mid-run, which aborted the API calls before the
+// final Replace* write — so nothing was persisted and the UI showed empty data
+// with no clear error. Running detached with a generous own timeout fixes that.
+//
+// Only one sync runs at a time; if one is already in progress this returns
+// false and does nothing.
+func (s *SyncService) RunInBackground(name string, fn func(context.Context) error) bool {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		s.logger.Warn("sync already in progress; ignoring trigger", "sync", name)
+		return false
+	}
+	s.running = true
+	s.mu.Unlock()
+
+	go func() {
+		timeout := time.Duration(s.cfg.SyncTimeout) * time.Second
+		if timeout <= 0 {
+			timeout = 30 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		defer func() {
+			s.mu.Lock()
+			s.running = false
+			s.mu.Unlock()
+		}()
+
+		start := time.Now()
+		s.logger.Info("background sync started", "sync", name, "timeout", timeout)
+		if err := fn(ctx); err != nil {
+			s.logger.Error("background sync failed", "sync", name, "err", err, "elapsed", time.Since(start))
+			// Record the failure centrally so every error path (including ones
+			// before data collection, e.g. an expired token) shows up in the
+			// sync status history. Use a detached context: ctx may already be
+			// cancelled/timed-out, which would also fail this write.
+			if rerr := s.store.RecordSync(context.Background(), name+"-error", err.Error()); rerr != nil {
+				s.logger.Warn("record sync error failed", "sync", name, "err", rerr)
+			}
+			return
+		}
+		s.logger.Info("background sync finished", "sync", name, "elapsed", time.Since(start))
+	}()
+	return true
+}
+
+// IsRunning reports whether a background sync is currently in progress.
+func (s *SyncService) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
 // Run executes synchronization immediately.
 func (s *SyncService) Run(ctx context.Context) error {
 	if err := s.RunGitLab(ctx); err != nil {
 		return err
 	}
-	if err := s.RunJira(ctx); err != nil {
+	if err := s.RunJira(ctx, time.Time{}); err != nil {
 		return err
 	}
 	if err := s.RunConfluence(ctx); err != nil {
@@ -85,22 +147,28 @@ func (s *SyncService) RunGitLab(ctx context.Context) error {
 	}
 
 	until := time.Now().UTC()
-	since := syncStartDate(until)
+	mrSince := syncStartDate(until)
 
-	s.logger.Info("gitlab sync started", "projects", len(projectIDs), "since", since, "until", until)
-
-	snapshot, err := s.collect(ctx, client, projectIDs, since, until)
+	commitSince, err := s.store.GetLastGitLabCommitDate(ctx)
 	if err != nil {
-		_ = s.store.RecordSync(ctx, "error", err.Error())
+		return err
+	}
+	if commitSince.IsZero() {
+		commitSince = mrSince
+	}
+
+	s.logger.Info("gitlab sync started", "projects", len(projectIDs), "commit_since", commitSince, "mr_since", mrSince, "until", until)
+
+	snapshot, err := s.collect(ctx, client, projectIDs, commitSince, mrSince, until)
+	if err != nil {
 		return err
 	}
 
 	if err := s.store.ReplaceMetrics(ctx, snapshot); err != nil {
-		_ = s.store.RecordSync(ctx, "error", err.Error())
 		return err
 	}
 
-	if err := s.store.RecordSync(ctx, "success", fmt.Sprintf("synced %d projects", len(projectIDs))); err != nil {
+	if err := s.store.RecordSync(ctx, "gitlab-success", fmt.Sprintf("synced %d projects", len(projectIDs))); err != nil {
 		s.logger.Warn("record sync failed", "err", err)
 	}
 
@@ -109,48 +177,53 @@ func (s *SyncService) RunGitLab(ctx context.Context) error {
 }
 
 // RunJira triggers Jira synchronization only.
-func (s *SyncService) RunJira(ctx context.Context) error {
-	s.logger.Info("RunJira called")
+// If since is non-zero it overrides the incremental watermark (use to force a wider re-sync).
+func (s *SyncService) RunJira(ctx context.Context, since time.Time) error {
+	s.logger.Info("RunJira called", "override_since", since)
 	settings, err := s.store.GetSettings(ctx)
 	if err != nil {
 		s.logger.Error("RunJira: failed to get settings", "err", err)
 		return err
 	}
 	s.logger.Info("RunJira: settings loaded", "jira_base_url", settings.JiraBaseURL, "jira_email", settings.JiraEmail, "has_token", settings.JiraToken != "", "project_keys", settings.JiraProjectKeys)
-	if err := s.syncJira(ctx, settings); err != nil {
-		_ = s.store.RecordSync(ctx, "jira-error", err.Error())
-		return err
-	}
-	return nil
+	return s.syncJira(ctx, settings, since)
 }
 
-func (s *SyncService) syncJira(ctx context.Context, settings models.Settings) error {
+func (s *SyncService) syncJira(ctx context.Context, settings models.Settings, override time.Time) error {
 	if settings.JiraBaseURL == "" || len(settings.JiraProjectKeys) == 0 || settings.JiraToken == "" {
 		s.logger.Info("jira sync skipped; configuration incomplete", "base_url", settings.JiraBaseURL, "project_keys", settings.JiraProjectKeys, "has_token", settings.JiraToken != "")
 		return nil
 	}
-	client, err := jiraclient.New(settings.JiraBaseURL, settings.JiraEmail, settings.JiraToken, s.cfg.JiraRequestTimeout)
+	client, err := jiraclient.New(settings.JiraBaseURL, settings.JiraAuthType, settings.JiraEmail, settings.JiraToken, s.cfg.JiraRequestTimeout)
 	if err != nil {
 		return err
 	}
 
-	start, err := s.lastJiraSince(ctx)
-	if err != nil {
-		return err
+	var start time.Time
+	if !override.IsZero() {
+		start = override
+	} else {
+		start, err = s.lastJiraSince(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	s.logger.Info("jira sync started", "base_url", settings.JiraBaseURL, "projects", settings.JiraProjectKeys, "since", start)
-	events, err := client.FetchActivity(ctx, settings.JiraProjectKeys, start)
+	result, err := client.FetchActivity(ctx, settings.JiraProjectKeys, start)
 	if err != nil {
 		return err
 	}
-	s.logger.Info("jira fetch complete", "events", len(events))
-	if err := s.store.ReplaceJiraActivity(ctx, events); err != nil {
+	s.logger.Info("jira fetch complete", "issues", len(result.Issues), "events", len(result.Events))
+	if err := s.store.ReplaceJiraIssues(ctx, result.Issues); err != nil {
 		return err
 	}
-	if err := s.store.RecordSync(ctx, "jira-success", fmt.Sprintf("jira events %d", len(events))); err != nil {
+	if err := s.store.ReplaceJiraActivity(ctx, result.Events); err != nil {
+		return err
+	}
+	if err := s.store.RecordSync(ctx, "jira-success", fmt.Sprintf("jira issues %d events %d", len(result.Issues), len(result.Events))); err != nil {
 		s.logger.Warn("record jira sync failed", "err", err)
 	}
-	s.logger.Info("jira sync finished", "events", len(events))
+	s.logger.Info("jira sync finished", "issues", len(result.Issues), "events", len(result.Events))
 	return nil
 }
 
@@ -159,11 +232,7 @@ func (s *SyncService) RunConfluence(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.syncConfluence(ctx, settings); err != nil {
-		_ = s.store.RecordSync(ctx, "confluence-error", err.Error())
-		return err
-	}
-	return nil
+	return s.syncConfluence(ctx, settings)
 }
 
 func (s *SyncService) syncConfluence(ctx context.Context, settings models.Settings) error {
@@ -194,6 +263,30 @@ func (s *SyncService) syncConfluence(ctx context.Context, settings models.Settin
 	return nil
 }
 
+// resyncOverlap: incremental watermark guard against future-dated records.
+// resyncOverlap re-scans a small window before the stored watermark on every
+// incremental run, so edits to issues/pages that were already at the high-water
+// mark aren't missed (re-fetched rows are deduped on insert).
+const resyncOverlap = 48 * time.Hour
+
+// watermarkSince converts a stored "last activity" timestamp into the start time
+// for the next incremental pull: clamped to now (a future watermark would freeze
+// syncing), shifted back by the overlap, and floored at the default start date.
+func watermarkSince(last, now time.Time) time.Time {
+	start := syncStartDate(now)
+	if last.IsZero() {
+		return start
+	}
+	if last.After(now) {
+		last = now
+	}
+	last = last.Add(-resyncOverlap)
+	if last.Before(start) {
+		return start
+	}
+	return last
+}
+
 // lastJiraSince returns the incremental start time for Jira sync:
 // the occurred_at of the latest stored event, or the default start date on first run.
 func (s *SyncService) lastJiraSince(ctx context.Context) (time.Time, error) {
@@ -201,10 +294,7 @@ func (s *SyncService) lastJiraSince(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	if !last.IsZero() {
-		return last, nil
-	}
-	return syncStartDate(time.Now().UTC()), nil
+	return watermarkSince(last, time.Now().UTC()), nil
 }
 
 // lastConfluenceSince returns the incremental start time for Confluence sync:
@@ -214,10 +304,7 @@ func (s *SyncService) lastConfluenceSince(ctx context.Context) (time.Time, error
 	if err != nil {
 		return time.Time{}, err
 	}
-	if !last.IsZero() {
-		return last, nil
-	}
-	return syncStartDate(time.Now().UTC()), nil
+	return watermarkSince(last, time.Now().UTC()), nil
 }
 
 func syncStartDate(now time.Time) time.Time {
@@ -228,11 +315,19 @@ func syncStartDate(now time.Time) time.Time {
 	return start
 }
 
-func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, projectIDs []int, since, until time.Time) (store.SyncSnapshot, error) {
+type dayStats struct {
+	commits      int
+	linesAdded   int
+	linesRemoved int
+}
+
+
+func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, projectIDs []int, commitSince, mrSince, until time.Time) (store.SyncSnapshot, error) {
 	persons := map[string]models.PersonMetrics{}
 	projects := map[int]models.ProjectMetrics{}
 	activities := map[string]models.ActivityPoint{}
-	dailyCommits := map[int]map[string]map[string]int{}
+	dailyCommits := map[int]map[string]map[string]*dayStats{}
+	var commitDetails []models.Commit
 
 	for _, projectID := range projectIDs {
 		project, err := client.FetchProject(ctx, projectID)
@@ -251,7 +346,7 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 			projectMetrics.WebURL = project.WebURL
 		}
 
-		commits, err := client.ListCommits(ctx, projectID, since, until)
+		commits, err := client.ListCommits(ctx, projectID, commitSince, until)
 		if err != nil {
 			if isNotFound(err) {
 				s.logger.Warn("project commits not available", "project_id", projectID)
@@ -300,18 +395,44 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 
 			projectDaily := dailyCommits[projectID]
 			if projectDaily == nil {
-				projectDaily = map[string]map[string]int{}
+				projectDaily = map[string]map[string]*dayStats{}
 				dailyCommits[projectID] = projectDaily
 			}
 			personDaily := projectDaily[key]
 			if personDaily == nil {
-				personDaily = map[string]int{}
+				personDaily = map[string]*dayStats{}
 				projectDaily[key] = personDaily
 			}
-			personDaily[dateKey]++
+			ds := personDaily[dateKey]
+			if ds == nil {
+				ds = &dayStats{}
+				personDaily[dateKey] = ds
+			}
+			ds.commits++
+			if commit.Stats != nil {
+				ds.linesAdded += commit.Stats.Additions
+				ds.linesRemoved += commit.Stats.Deletions
+			}
+
+			title := commit.Title
+			if title == "" {
+				title = commit.Message
+			}
+			webURL := commit.WebURL
+			if webURL == "" {
+				webURL = commit.ID
+			}
+			commitDetails = append(commitDetails, models.Commit{
+				SHA:         commit.ID,
+				ProjectID:   projectID,
+				PersonKey:   key,
+				CommittedAt: commitTime,
+				Title:       title,
+				WebURL:      webURL,
+			})
 		}
 
-		mrs, err := client.ListMergeRequests(ctx, projectID, since, until)
+		mrs, err := client.ListMergeRequests(ctx, projectID, mrSince, until)
 		if err != nil {
 			if isNotFound(err) {
 				s.logger.Warn("project merge requests not available", "project_id", projectID)
@@ -402,13 +523,15 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 	commitEntries := make([]models.PersonDailyCommit, 0)
 	for projectID, persons := range dailyCommits {
 		for personKey, perDay := range persons {
-			for day, count := range perDay {
+			for day, ds := range perDay {
 				date, _ := time.Parse("2006-01-02", day)
 				commitEntries = append(commitEntries, models.PersonDailyCommit{
-					PersonKey: personKey,
-					ProjectID: projectID,
-					Date:      date,
-					Commits:   count,
+					PersonKey:    personKey,
+					ProjectID:    projectID,
+					Date:         date,
+					Commits:      ds.commits,
+					LinesAdded:   ds.linesAdded,
+					LinesRemoved: ds.linesRemoved,
 				})
 			}
 		}
@@ -428,6 +551,7 @@ func (s *SyncService) collect(ctx context.Context, client *gitlabclient.Client, 
 		Activities:   activitySlice,
 		Summary:      summary,
 		DailyCommits: commitEntries,
+		Commits:      commitDetails,
 	}, nil
 }
 

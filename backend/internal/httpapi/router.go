@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/regorov/gitlab-team-insights/backend/internal/config"
 	gitlabclient "github.com/regorov/gitlab-team-insights/backend/internal/gitlab"
+	jiraclient "github.com/regorov/gitlab-team-insights/backend/internal/jira"
 	"github.com/regorov/gitlab-team-insights/backend/internal/models"
 	"github.com/regorov/gitlab-team-insights/backend/internal/service"
 	"github.com/regorov/gitlab-team-insights/backend/internal/store"
@@ -51,6 +52,7 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 			settings.Get("/", handler.getSettings)
 			settings.Post("/", handler.updateSettings)
 			settings.Post("/test", handler.testConnection)
+			settings.Post("/jira/test", handler.testJiraConnection)
 		})
 		api.Route("/teams", func(teams chi.Router) {
 			teams.Get("/", handler.listTeams)
@@ -64,16 +66,21 @@ func NewRouter(cfg config.Config, st store.Store, syncService *service.SyncServi
 		api.Post("/sync/confluence", handler.runSyncConfluence)
 		api.Post("/sync/gitlab", handler.runSyncGitLab)
 		api.Post("/sync/jira", handler.runSyncJira)
+		api.Get("/sync/status", handler.syncStatus)
 		api.Get("/overview", handler.getOverview)
 		api.Get("/people", handler.listPeople)
 		api.Get("/people/{personKey}/project-activity", handler.personProjectActivity)
 		api.Get("/projects", handler.listProjects)
 		api.Get("/jira/activity", handler.getJiraActivity)
 		api.Get("/reports/commits", handler.commitReport)
+		api.Get("/reports/commits/detail", handler.commitDetail)
 		api.Get("/reports/jira", handler.jiraReport)
 		api.Get("/reports/confluence", handler.confluenceReport)
 		api.Get("/export/people", handler.exportPeople)
 		api.Get("/export/projects", handler.exportProjects)
+		api.Get("/export/jira", handler.exportJiraActivity)
+		api.Get("/export/confluence", handler.exportConfluenceActivity)
+		api.Get("/jira/probe", handler.jiraProbe)
 	})
 
 	r.Handle("/api/docs/openapi.yaml", http.FileServer(http.Dir("./api")))
@@ -119,6 +126,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		"jiraBaseUrl":         settings.JiraBaseURL,
 		"jiraProjectKeys":     jiraProjects,
 		"jiraEmail":           settings.JiraEmail,
+		"jiraAuthType":        settings.JiraAuthType,
 		"jiraHasToken":        settings.JiraToken != "",
 		"confluenceBaseUrl":   settings.ConfluenceBaseURL,
 		"confluenceSpaceKeys": confluenceSpaces,
@@ -138,6 +146,7 @@ type settingsRequest struct {
 	JiraBaseURL         string   `json:"jiraBaseUrl"`
 	JiraEmail           string   `json:"jiraEmail"`
 	JiraToken           string   `json:"jiraToken"`
+	JiraAuthType        string   `json:"jiraAuthType"`
 	JiraProjectKeys     []string `json:"jiraProjectKeys"`
 	ConfluenceBaseURL   string   `json:"confluenceBaseUrl"`
 	ConfluenceEmail     string   `json:"confluenceEmail"`
@@ -180,6 +189,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if payload.JiraToken != "" {
 		settings.JiraToken = payload.JiraToken
+	}
+	if payload.JiraAuthType != "" {
+		settings.JiraAuthType = payload.JiraAuthType
 	}
 	if payload.JiraProjectKeys != nil {
 		settings.JiraProjectKeys = payload.JiraProjectKeys
@@ -231,28 +243,95 @@ func (h *Handler) testConnection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (h *Handler) runSync(w http.ResponseWriter, r *http.Request) {
-	if err := h.syncService.Run(r.Context()); err != nil {
+// testJiraConnection verifies Jira credentials against /rest/api/2/myself and
+// returns the authenticated user, so auth errors (401/403) surface immediately
+// instead of only mid-sync. Empty fields fall back to the stored settings, so
+// the user can test without re-typing a saved token.
+func (h *Handler) testJiraConnection(w http.ResponseWriter, r *http.Request) {
+	var payload settingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		httpError(w, errBadRequest("invalid payload"))
+		return
+	}
+	current, err := h.store.GetSettings(r.Context())
+	if err != nil {
 		httpError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "sync-started"})
+	baseURL := firstNonEmpty(payload.JiraBaseURL, current.JiraBaseURL)
+	authType := firstNonEmpty(payload.JiraAuthType, current.JiraAuthType)
+	email := firstNonEmpty(payload.JiraEmail, current.JiraEmail)
+	token := firstNonEmpty(payload.JiraToken, current.JiraToken)
+	if baseURL == "" {
+		httpError(w, errBadRequest("jira base URL is required"))
+		return
+	}
+	if token == "" {
+		httpError(w, errBadRequest("jira token/password is required"))
+		return
+	}
+	client, err := jiraclient.New(baseURL, authType, email, token, h.cfg.JiraRequestTimeout)
+	if err != nil {
+		httpErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	user, err := client.CurrentUser(ctx)
+	if err != nil {
+		httpErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "user": user})
+}
+
+// syncStatus reports whether a sync is in progress plus the recent sync_runs
+// history, so the UI can show live progress/errors now that syncs are detached
+// from the request that triggers them.
+func (h *Handler) syncStatus(w http.ResponseWriter, r *http.Request) {
+	runs, err := h.store.ListSyncRuns(r.Context(), 10)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	if runs == nil {
+		runs = []models.SyncRun{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"running": h.syncService.IsRunning(),
+		"runs":    runs,
+	})
+}
+
+func (h *Handler) runSync(w http.ResponseWriter, r *http.Request) {
+	if !h.syncService.RunInBackground("all", h.syncService.Run) {
+		writeJSON(w, http.StatusConflict, map[string]string{"status": "already-running"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "sync-started"})
 }
 
 func (h *Handler) runSyncGitLab(w http.ResponseWriter, r *http.Request) {
-	if err := h.syncService.RunGitLab(r.Context()); err != nil {
-		httpError(w, err)
+	if !h.syncService.RunInBackground("gitlab", h.syncService.RunGitLab) {
+		writeJSON(w, http.StatusConflict, map[string]string{"status": "already-running"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "gitlab-sync-started"})
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "gitlab-sync-started"})
 }
 
 func (h *Handler) runSyncJira(w http.ResponseWriter, r *http.Request) {
-	if err := h.syncService.RunJira(r.Context()); err != nil {
-		httpError(w, err)
+	since, err := parseDate(r.URL.Query().Get("since"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid since date"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "jira-sync-started"})
+	if !h.syncService.RunInBackground("jira", func(ctx context.Context) error {
+		return h.syncService.RunJira(ctx, since)
+	}) {
+		writeJSON(w, http.StatusConflict, map[string]string{"status": "already-running"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "jira-sync-started"})
 }
 
 func (h *Handler) getOverview(w http.ResponseWriter, r *http.Request) {
@@ -389,6 +468,31 @@ func (h *Handler) commitReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) commitDetail(w http.ResponseWriter, r *http.Request) {
+	personKey := r.URL.Query().Get("personKey")
+	date := r.URL.Query().Get("date")
+	if personKey == "" || date == "" {
+		http.Error(w, "personKey and date are required", http.StatusBadRequest)
+		return
+	}
+	var projectID *int
+	if v := r.URL.Query().Get("projectId"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			projectID = new(int)
+			*projectID = parsed
+		}
+	}
+	commits, err := h.store.GetCommitsByPersonDay(r.Context(), personKey, date, projectID)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	if commits == nil {
+		commits = []models.Commit{}
+	}
+	writeJSON(w, http.StatusOK, commits)
 }
 
 func (h *Handler) jiraReport(w http.ResponseWriter, r *http.Request) {
@@ -579,6 +683,238 @@ func (h *Handler) exportProjects(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// jiraProbe asks Jira directly for the count of issues matching a JQL and
+// compares it against what's in the local DB — useful for sanity-checking
+// whether the sync is missing data.
+func (h *Handler) jiraProbe(w http.ResponseWriter, r *http.Request) {
+	since, err := parseDate(r.URL.Query().Get("since"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid since date"))
+		return
+	}
+	if since.IsZero() {
+		since = time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC)
+	}
+	settings, err := h.store.GetSettings(r.Context())
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	if settings.JiraBaseURL == "" || settings.JiraToken == "" || len(settings.JiraProjectKeys) == 0 {
+		httpError(w, errBadRequest("jira settings incomplete"))
+		return
+	}
+	client, err := jiraclient.New(settings.JiraBaseURL, settings.JiraAuthType, settings.JiraEmail, settings.JiraToken, h.cfg.JiraRequestTimeout)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	type projectReport struct {
+		Project       string `json:"project"`
+		JqlWithUpdate string `json:"jqlWithUpdate"`
+		JiraReported  int    `json:"jiraReportedCount"`
+		JqlAll        string `json:"jqlAll"`
+		JiraReportAll int    `json:"jiraReportedAllCount"`
+		LocalIssues   int    `json:"localIssuesCount"`
+	}
+	reports := make([]projectReport, 0, len(settings.JiraProjectKeys))
+	for _, project := range settings.JiraProjectKeys {
+		jqlWindow := fmt.Sprintf(`project = "%s" AND updated >= "%s"`, project, since.Format("2006-01-02"))
+		jqlAll := fmt.Sprintf(`project = "%s"`, project)
+		windowCount, err := client.CountIssues(r.Context(), jqlWindow)
+		if err != nil {
+			httpError(w, err)
+			return
+		}
+		allCount, err := client.CountIssues(r.Context(), jqlAll)
+		if err != nil {
+			httpError(w, err)
+			return
+		}
+		localCount, err := h.store.CountJiraIssuesByProject(r.Context(), project)
+		if err != nil {
+			httpError(w, err)
+			return
+		}
+		reports = append(reports, projectReport{
+			Project:       project,
+			JqlWithUpdate: jqlWindow,
+			JiraReported:  windowCount,
+			JqlAll:        jqlAll,
+			JiraReportAll: allCount,
+			LocalIssues:   localCount,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"since":    since.Format("2006-01-02"),
+		"projects": reports,
+	})
+}
+
+func (h *Handler) exportJiraActivity(w http.ResponseWriter, r *http.Request) {
+	since, err := parseDate(r.URL.Query().Get("since"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid since date"))
+		return
+	}
+	until, err := parseDate(r.URL.Query().Get("until"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid until date"))
+		return
+	}
+	if since.IsZero() {
+		since = time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC)
+	}
+	if until.IsZero() {
+		until = time.Now().UTC()
+	} else {
+		until = until.Add(24*time.Hour - time.Second)
+	}
+	if since.After(until) {
+		httpError(w, errBadRequest("since must be before until"))
+		return
+	}
+
+	includeRaw := parseBoolQuery(r.URL.Query().Get("includeRaw"), false)
+	includeDescription := parseBoolQuery(r.URL.Query().Get("includeDescription"), false)
+	allowedTypes := parseEventTypeFilter(r.URL.Query().Get("eventTypes"))
+
+	events, err := h.store.ListJiraActivity(r.Context(), "", since, until)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	events = filterEventsByType(events, allowedTypes)
+
+	seen := map[string]struct{}{}
+	keys := make([]string, 0, len(events))
+	for _, e := range events {
+		if _, ok := seen[e.IssueKey]; ok {
+			continue
+		}
+		seen[e.IssueKey] = struct{}{}
+		keys = append(keys, e.IssueKey)
+	}
+	issues, err := h.store.ListJiraIssuesByKeys(r.Context(), keys)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	if !includeRaw {
+		for i := range issues {
+			issues[i].Raw = nil
+		}
+	}
+	if !includeDescription {
+		for i := range issues {
+			issues[i].Description = ""
+		}
+	}
+	if issues == nil {
+		issues = []models.JiraIssue{}
+	}
+	if events == nil {
+		events = []models.JiraActivityEvent{}
+	}
+
+	payload := struct {
+		Since        time.Time                  `json:"since"`
+		Until        time.Time                  `json:"until"`
+		GeneratedAt  time.Time                  `json:"generatedAt"`
+		TotalIssues  int                        `json:"totalIssues"`
+		TotalEvents  int                        `json:"totalEvents"`
+		Issues       []models.JiraIssue         `json:"issues"`
+		Events       []models.JiraActivityEvent `json:"events"`
+	}{
+		Since:        since,
+		Until:        until,
+		GeneratedAt:  time.Now().UTC(),
+		TotalIssues:  len(issues),
+		TotalEvents:  len(events),
+		Issues:       issues,
+		Events:       events,
+	}
+
+	filename := fmt.Sprintf("jira-activity-%s_%s.json",
+		since.Format("2006-01-02"),
+		until.Format("2006-01-02"),
+	)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(payload); err != nil {
+		h.logger.Error("jira export encode failed", "error", err)
+	}
+}
+
+func (h *Handler) exportConfluenceActivity(w http.ResponseWriter, r *http.Request) {
+	since, err := parseDate(r.URL.Query().Get("since"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid since date"))
+		return
+	}
+	until, err := parseDate(r.URL.Query().Get("until"))
+	if err != nil {
+		httpError(w, errBadRequest("invalid until date"))
+		return
+	}
+	if since.IsZero() {
+		since = time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC)
+	}
+	if until.IsZero() {
+		until = time.Now().UTC()
+	} else {
+		until = until.Add(24*time.Hour - time.Second)
+	}
+	if since.After(until) {
+		httpError(w, errBadRequest("since must be before until"))
+		return
+	}
+
+	events, err := h.store.ListConfluenceActivity(r.Context(), since, until)
+	if err != nil {
+		httpError(w, err)
+		return
+	}
+	if events == nil {
+		events = []models.ConfluenceActivityEvent{}
+	}
+
+	contentIDs := map[string]struct{}{}
+	for _, e := range events {
+		contentIDs[e.ContentID] = struct{}{}
+	}
+
+	payload := struct {
+		Since         time.Time                         `json:"since"`
+		Until         time.Time                         `json:"until"`
+		GeneratedAt   time.Time                         `json:"generatedAt"`
+		TotalContent  int                               `json:"totalContent"`
+		TotalEvents   int                               `json:"totalEvents"`
+		Events        []models.ConfluenceActivityEvent  `json:"events"`
+	}{
+		Since:        since,
+		Until:        until,
+		GeneratedAt:  time.Now().UTC(),
+		TotalContent: len(contentIDs),
+		TotalEvents:  len(events),
+		Events:       events,
+	}
+
+	filename := fmt.Sprintf("confluence-activity-%s_%s.json",
+		since.Format("2006-01-02"),
+		until.Format("2006-01-02"),
+	)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(payload); err != nil {
+		h.logger.Error("confluence export encode failed", "error", err)
+	}
+}
+
 func (h *Handler) corsMiddleware() func(next http.Handler) http.Handler {
 	allowed := h.cfg.AllowedOrigins
 	return func(next http.Handler) http.Handler {
@@ -648,6 +984,82 @@ func httpErrorStatus(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
+// firstNonEmpty returns the first non-empty string, or "" if all are empty.
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// parseBoolQuery returns def for empty/unrecognized values.
+// Accepts: "1","true","yes","on" (true) and "0","false","no","off" (false).
+func parseBoolQuery(value string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
+}
+
+// parseEventTypeFilter takes a comma-separated list of user-facing event
+// categories ("created", "comment", "worklog", "change") and returns a set.
+// Empty input means "include everything" (returns nil).
+func parseEventTypeFilter(value string) map[string]bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, part := range strings.Split(value, ",") {
+		key := strings.ToLower(strings.TrimSpace(part))
+		if key == "" {
+			continue
+		}
+		allowed[key] = true
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	return allowed
+}
+
+// filterEventsByType drops events whose activity type isn't in allowed.
+// Nil allowed = pass-through (no filtering).
+func filterEventsByType(events []models.JiraActivityEvent, allowed map[string]bool) []models.JiraActivityEvent {
+	if allowed == nil {
+		return events
+	}
+	out := events[:0]
+	for _, e := range events {
+		category := categorizeEventType(e.ActivityType)
+		if allowed[category] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func categorizeEventType(activityType string) string {
+	switch activityType {
+	case "issue-created":
+		return "created"
+	case "comment":
+		return "comment"
+	case "worklog":
+		return "worklog"
+	}
+	if strings.HasPrefix(activityType, "change:") {
+		return "change"
+	}
+	return activityType
+}
+
 func parseDate(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -671,9 +1083,9 @@ func truncateDay(t time.Time) time.Time {
 }
 
 func (h *Handler) runSyncConfluence(w http.ResponseWriter, r *http.Request) {
-	if err := h.syncService.RunConfluence(r.Context()); err != nil {
-		httpError(w, err)
+	if !h.syncService.RunInBackground("confluence", h.syncService.RunConfluence) {
+		writeJSON(w, http.StatusConflict, map[string]string{"status": "already-running"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "confluence-sync-started"})
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "confluence-sync-started"})
 }

@@ -4,11 +4,13 @@ import {
   ProjectMetrics,
   SettingsResponse,
   CommitReport,
+  CommitDetail,
   ProjectCommitReport,
   JiraReport,
   JiraActivityResponse,
   Team,
   ConfluenceMatrix,
+  SyncStatus,
 } from '../types';
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080/api';
@@ -48,6 +50,7 @@ export const api = {
     jiraProjectKeys?: string[];
     jiraEmail?: string;
     jiraToken?: string;
+    jiraAuthType?: string;
     confluenceBaseUrl?: string;
     confluenceSpaceKeys?: string[];
     confluenceEmail?: string;
@@ -59,6 +62,16 @@ export const api = {
     }),
   testConnection: (payload: { baseUrl: string; token: string }) =>
     apiFetch<{ status: string }>('/settings/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testJiraConnection: (payload: {
+    jiraBaseUrl?: string;
+    jiraAuthType?: string;
+    jiraEmail?: string;
+    jiraToken?: string;
+  }) =>
+    apiFetch<{ status: string; user?: string }>('/settings/jira/test', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -74,6 +87,7 @@ export const api = {
     apiFetch<{ status: string }>('/sync/confluence', {
       method: 'POST',
     }),
+  getSyncStatus: () => apiFetch<SyncStatus>('/sync/status'),
   getCommitReport: (year: number, month: number, projectId?: number) => {
     const params = new URLSearchParams({
       year: String(year),
@@ -123,4 +137,26 @@ export const api = {
     apiFetch<JiraReport>(`/reports/jira?year=${year}&month=${month}`),
   getConfluenceReport: (year: number, month: number) =>
     apiFetch<ConfluenceMatrix>(`/reports/confluence?year=${year}&month=${month}`),
+  getCommitDetail: (personKey: string, date: string, projectId?: number) => {
+    const params = new URLSearchParams({ personKey, date });
+    if (projectId) params.append('projectId', String(projectId));
+    return apiFetch<CommitDetail[]>(`/reports/commits/detail?${params.toString()}`);
+  },
+  jiraExportUrl: (
+    since: string,
+    until: string,
+    options?: { includeRaw?: boolean; includeDescription?: boolean; eventTypes?: string[] },
+  ) => {
+    const params = new URLSearchParams({ since, until });
+    if (options?.includeRaw) params.append('includeRaw', 'true');
+    if (options?.includeDescription) params.append('includeDescription', 'true');
+    if (options?.eventTypes && options.eventTypes.length > 0) {
+      params.append('eventTypes', options.eventTypes.join(','));
+    }
+    return `${API_BASE_URL}/export/jira?${params.toString()}`;
+  },
+  confluenceExportUrl: (since: string, until: string) => {
+    const params = new URLSearchParams({ since, until });
+    return `${API_BASE_URL}/export/confluence?${params.toString()}`;
+  },
 };

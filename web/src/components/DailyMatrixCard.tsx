@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Card, Group, Loader, Table, Text } from '@mantine/core';
+import { Button, Card, Group, Loader, Table, Text, TextInput } from '@mantine/core';
 import { DateValue, MonthPickerInput } from '@mantine/dates';
+import { IconSearch } from '@tabler/icons-react';
 import dayjs from 'dayjs';
 import { Workbook } from 'exceljs';
 
@@ -30,6 +31,7 @@ export function DailyMatrixCard({ title, height = 400, downloadPrefix, fetchRepo
   const [month, setMonth] = useState<Date | null>(new Date());
   const [report, setReport] = useState<DailyMatrixReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState('');
 
   useEffect(() => {
     if (!month) {
@@ -47,7 +49,20 @@ export function DailyMatrixCard({ title, height = 400, downloadPrefix, fetchRepo
   };
 
   const days = useMemo(() => report?.days ?? [], [report]);
-  const rows = useMemo(() => report?.rows ?? [], [report]);
+
+  const rows = useMemo(() => {
+    const allRows = report?.rows ?? [];
+    const terms = filter.split(';').map((t) => t.trim().toLowerCase()).filter(Boolean);
+    if (terms.length === 0) return allRows;
+    return allRows.filter((r) =>
+      terms.some(
+        (q) =>
+          r.primary?.toLowerCase().includes(q) ||
+          r.secondary?.toLowerCase().includes(q) ||
+          r.key?.toLowerCase().includes(q),
+      ),
+    );
+  }, [report, filter]);
   const weekendDays = useMemo(() => {
     if (!report) {
       return new Set<number>();
@@ -158,8 +173,18 @@ export function DailyMatrixCard({ title, height = 400, downloadPrefix, fetchRepo
       <Text fw={600} mb="sm">
         {title}
       </Text>
-      <Group justify="space-between" align="flex-end" mb="md">
-        <MonthPickerInput label="Select month" value={month} onChange={handleMonthChange} maxDate={new Date()} />
+      <Group justify="space-between" align="flex-end" mb="md" wrap="wrap" gap="sm">
+        <Group align="flex-end" gap="sm" wrap="wrap">
+          <MonthPickerInput label="Select month" value={month} onChange={handleMonthChange} maxDate={new Date()} />
+          <TextInput
+            label="Filter"
+            placeholder="name or key…"
+            leftSection={<IconSearch size={14} />}
+            value={filter}
+            onChange={(e) => setFilter(e.currentTarget.value)}
+            style={{ width: 200 }}
+          />
+        </Group>
         <Button disabled={!report || rows.length === 0} onClick={exportToExcel}>
           Download Excel
         </Button>

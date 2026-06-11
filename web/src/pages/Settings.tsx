@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react';
 import {
+  Badge,
   Button,
   Card,
   Group,
   Loader,
   NumberInput,
   PasswordInput,
+  Select,
   Stack,
+  Table,
   Text,
   TextInput,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { api } from '../api/client';
-import { SettingsResponse } from '../types';
+import { SettingsResponse, SyncStatus } from '../types';
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -25,6 +28,7 @@ export default function SettingsPage() {
   const [jiraProjectKeys, setJiraProjectKeys] = useState('');
   const [jiraEmail, setJiraEmail] = useState('');
   const [jiraToken, setJiraToken] = useState('');
+  const [jiraAuthType, setJiraAuthType] = useState('cloud');
   const [confluenceBaseUrl, setConfluenceBaseUrl] = useState('');
   const [confluenceSpaces, setConfluenceSpaces] = useState('');
   const [confluenceEmail, setConfluenceEmail] = useState('');
@@ -34,7 +38,9 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [syncingGitLab, setSyncingGitLab] = useState(false);
   const [syncingJira, setSyncingJira] = useState(false);
+  const [testingJira, setTestingJira] = useState(false);
   const [syncingConfluence, setSyncingConfluence] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -49,11 +55,36 @@ export default function SettingsPage() {
         setJiraBaseUrl(response.jiraBaseUrl || '');
         setJiraProjectKeys(response.jiraProjectKeys?.join(',') ?? '');
         setJiraEmail(response.jiraEmail || '');
+        // Infer mode for existing installs that predate the explicit selector:
+        // an email present means Cloud Basic auth, otherwise a DC/Server PAT.
+        setJiraAuthType(response.jiraAuthType || (response.jiraEmail ? 'cloud' : 'pat'));
         setConfluenceBaseUrl(response.confluenceBaseUrl || '');
         setConfluenceSpaces(response.confluenceSpaceKeys?.join(',') ?? '');
         setConfluenceEmail(response.confluenceEmail || '');
       })
       .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const status = await api.getSyncStatus();
+        if (!active) return;
+        setSyncStatus(status);
+        // Poll fast while a sync is running, slow when idle.
+        timer = setTimeout(poll, status.running ? 3000 : 15000);
+      } catch {
+        if (!active) return;
+        timer = setTimeout(poll, 15000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   const parsedProjects = projectIds
@@ -84,6 +115,7 @@ export default function SettingsPage() {
         jiraProjectKeys: parsedJiraProjects,
         jiraEmail: jiraEmail || undefined,
         jiraToken: jiraToken || undefined,
+        jiraAuthType,
         confluenceBaseUrl: confluenceBaseUrl || undefined,
         confluenceSpaceKeys: parsedConfluenceSpaces,
         confluenceEmail: confluenceEmail || undefined,
@@ -112,11 +144,41 @@ export default function SettingsPage() {
     }
   };
 
+  const handleTestJira = async () => {
+    setTestingJira(true);
+    try {
+      const result = await api.testJiraConnection({
+        jiraBaseUrl: jiraBaseUrl || undefined,
+        jiraAuthType,
+        jiraEmail: jiraEmail || undefined,
+        jiraToken: jiraToken || undefined,
+      });
+      notifications.show({
+        title: 'Jira connection',
+        message: result.user ? `Authenticated as ${result.user}` : 'Jira credentials work',
+        color: 'green',
+      });
+    } catch (error) {
+      notifications.show({ title: 'Jira connection', message: String(error), color: 'red' });
+    } finally {
+      setTestingJira(false);
+    }
+  };
+
+  const refreshStatus = async () => {
+    try {
+      setSyncStatus(await api.getSyncStatus());
+    } catch {
+      // ignore; the poller will retry
+    }
+  };
+
   const handleSyncGitLab = async () => {
     setSyncingGitLab(true);
     try {
       await api.triggerGitLabSync();
       notifications.show({ title: 'Sync', message: 'GitLab sync started', color: 'green' });
+      void refreshStatus();
     } catch (error) {
       notifications.show({ title: 'Sync', message: String(error), color: 'red' });
     } finally {
@@ -129,6 +191,7 @@ export default function SettingsPage() {
     try {
       await api.triggerJiraSync();
       notifications.show({ title: 'Sync', message: 'Jira sync started', color: 'green' });
+      void refreshStatus();
     } catch (error) {
       notifications.show({ title: 'Sync', message: String(error), color: 'red' });
     } finally {
@@ -141,6 +204,7 @@ export default function SettingsPage() {
     try {
       await api.triggerConfluenceSync();
       notifications.show({ title: 'Sync', message: 'Confluence sync started', color: 'green' });
+      void refreshStatus();
     } catch (error) {
       notifications.show({ title: 'Sync', message: String(error), color: 'red' });
     } finally {
@@ -188,12 +252,41 @@ export default function SettingsPage() {
           value={jiraProjectKeys}
           onChange={(event) => setJiraProjectKeys(event.currentTarget.value)}
         />
-        <TextInput label="Jira user email (Jira Cloud only; leave blank for Jira DC/Server PAT)" value={jiraEmail} onChange={(event) => setJiraEmail(event.currentTarget.value)} />
+        <Select
+          label="Jira authentication"
+          description="Choose how the backend authenticates with Jira"
+          value={jiraAuthType}
+          onChange={(value) => setJiraAuthType(value ?? 'cloud')}
+          allowDeselect={false}
+          data={[
+            { value: 'cloud', label: 'Cloud — email + API token' },
+            { value: 'pat', label: 'Data Center / Server — personal access token (Bearer)' },
+            { value: 'basic', label: 'Data Center / Server — username + password (Basic)' },
+          ]}
+        />
+        {jiraAuthType !== 'pat' && (
+          <TextInput
+            label={jiraAuthType === 'basic' ? 'Jira username' : 'Jira user email'}
+            value={jiraEmail}
+            onChange={(event) => setJiraEmail(event.currentTarget.value)}
+          />
+        )}
         <PasswordInput
-          label={settings.jiraHasToken ? 'Jira API token (leave blank to keep current)' : 'Jira API token'}
+          label={
+            (jiraAuthType === 'pat'
+              ? 'Jira personal access token (PAT)'
+              : jiraAuthType === 'basic'
+                ? 'Jira password'
+                : 'Jira API token') + (settings.jiraHasToken ? ' (leave blank to keep current)' : '')
+          }
           value={jiraToken}
           onChange={(event) => setJiraToken(event.currentTarget.value)}
         />
+        <Group>
+          <Button variant="light" loading={testingJira} onClick={handleTestJira}>
+            Test Jira connection
+          </Button>
+        </Group>
         <Text fw={600} mt="sm">
           Confluence
         </Text>
@@ -234,12 +327,64 @@ export default function SettingsPage() {
             Sync Confluence
           </Button>
         </Group>
-        {settings.lastSync && (
-          <Text size="sm" c="dimmed">
-            Last sync at {new Date(settings.lastSync).toLocaleString()}
-          </Text>
-        )}
+        <Stack gap="xs" mt="sm">
+          <Group gap="xs">
+            <Text fw={600}>Sync status</Text>
+            {syncStatus?.running ? (
+              <Badge color="blue" leftSection={<Loader size={10} color="white" />}>
+                Running…
+              </Badge>
+            ) : (
+              <Badge color="gray" variant="light">
+                Idle
+              </Badge>
+            )}
+          </Group>
+          {syncStatus && syncStatus.runs.length > 0 ? (
+            <Table withTableBorder withRowBorders striped verticalSpacing={4} fz="sm">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>When</Table.Th>
+                  <Table.Th>Status</Table.Th>
+                  <Table.Th>Message</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {syncStatus.runs.map((run, index) => (
+                  <Table.Tr key={`${run.ranAt}-${index}`}>
+                    <Table.Td>{new Date(run.ranAt).toLocaleString()}</Table.Td>
+                    <Table.Td>
+                      <Badge color={syncStatusColor(run.status)} variant="light">
+                        {run.status}
+                      </Badge>
+                    </Table.Td>
+                    <Table.Td style={{ maxWidth: 480 }}>
+                      <Text size="sm" lineClamp={2} title={run.message}>
+                        {run.message}
+                      </Text>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          ) : (
+            <Text size="sm" c="dimmed">
+              No sync runs recorded yet.
+            </Text>
+          )}
+        </Stack>
       </Stack>
     </Card>
   );
+}
+
+// syncStatusColor maps a sync_runs status string to a badge color.
+function syncStatusColor(status: string): string {
+  if (status.includes('error')) {
+    return 'red';
+  }
+  if (status.includes('success')) {
+    return 'green';
+  }
+  return 'gray';
 }

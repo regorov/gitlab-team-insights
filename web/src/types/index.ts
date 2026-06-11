@@ -5,6 +5,8 @@ export interface PersonMetrics {
   avatarUrl?: string;
   email?: string;
   totalCommits: number;
+  linesAdded: number;
+  linesRemoved: number;
   openedMergeRequests: number;
   mergedMergeRequests: number;
   comments: number;
@@ -20,6 +22,8 @@ export interface ProjectMetrics {
   pathWithNamespace: string;
   webUrl: string;
   totalCommits: number;
+  linesAdded: number;
+  linesRemoved: number;
   openedMergeRequests: number;
   mergedMergeRequests: number;
   lastActivity?: string;
@@ -28,6 +32,8 @@ export interface ProjectMetrics {
 export interface ActivityPoint {
   date: string;
   commits: number;
+  linesAdded: number;
+  linesRemoved: number;
   mergeRequests: number;
 }
 
@@ -44,6 +50,17 @@ export interface OverviewResponse {
   summary: Summary;
 }
 
+export interface SyncRun {
+  ranAt: string;
+  status: string;
+  message: string;
+}
+
+export interface SyncStatus {
+  running: boolean;
+  runs: SyncRun[];
+}
+
 export interface SettingsResponse {
   baseUrl: string;
   projectIds: number[];
@@ -53,6 +70,7 @@ export interface SettingsResponse {
   jiraBaseUrl: string;
   jiraProjectKeys: string[];
   jiraEmail: string;
+  jiraAuthType: string;
   jiraHasToken: boolean;
   confluenceBaseUrl: string;
   confluenceSpaceKeys: string[];
@@ -66,7 +84,11 @@ export interface CommitReportRow {
   name: string;
   username: string;
   daily: Record<number, number>;
+  dailyAdded: Record<number, number>;
+  dailyRemoved: Record<number, number>;
   total: number;
+  totalAdded: number;
+  totalRemoved: number;
 }
 
 export interface CommitReport {
@@ -128,6 +150,33 @@ export interface JiraActivityEvent {
   activityType: string;
   occurredAt: string;
   details?: string;
+  changeField?: string;
+  changeFrom?: string;
+  changeTo?: string;
+}
+
+export interface JiraIssue {
+  key: string;
+  projectKey: string;
+  summary?: string;
+  issueType?: string;
+  status?: string;
+  statusCategory?: string;
+  priority?: string;
+  resolution?: string;
+  labels: string[];
+  components: string[];
+  fixVersions: string[];
+  assigneeKey?: string;
+  assigneeName?: string;
+  reporterKey?: string;
+  reporterName?: string;
+  parentKey?: string;
+  issueCreatedAt?: string;
+  issueUpdatedAt?: string;
+  dueDate?: string;
+  raw?: unknown;
+  fetchedAt: string;
 }
 
 export interface JiraActivityDay {
@@ -152,4 +201,13 @@ export interface Team {
   name: string;
   description: string;
   updatedAt: string;
+}
+
+export interface CommitDetail {
+  sha: string;
+  projectId: number;
+  personKey: string;
+  committedAt: string;
+  title: string;
+  webUrl: string;
 }

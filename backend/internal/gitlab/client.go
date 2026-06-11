@@ -48,8 +48,9 @@ func (c *Client) ListCommits(ctx context.Context, projectID int, since, until ti
 	)
 	for {
 		opts := &gitlab.ListCommitsOptions{
-			Since: &since,
-			Until: &until,
+			Since:     &since,
+			Until:     &until,
+			WithStats: gitlab.Ptr(true),
 			ListOptions: gitlab.ListOptions{
 				Page:    page,
 				PerPage: 100,

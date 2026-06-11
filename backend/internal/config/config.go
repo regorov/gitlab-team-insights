@@ -23,6 +23,11 @@ type Config struct {
 	ConfluenceUserEmail      string
 	ConfluenceAPIToken       string
 	ConfluenceRequestTimeout int
+	// SyncTimeout bounds a full background sync run (seconds). It must be large
+	// enough to cover a complete GitLab+Jira+Confluence pull, which can take
+	// minutes; the sync is detached from the HTTP request so this is the only
+	// overall limit that applies.
+	SyncTimeout int
 }
 
 // Load reads configuration from environment variables and applies defaults.
@@ -43,6 +48,7 @@ func Load() (Config, error) {
 		ConfluenceUserEmail:      getEnv("CONFLUENCE_EMAIL", ""),
 		ConfluenceAPIToken:       getEnv("CONFLUENCE_API_TOKEN", ""),
 		ConfluenceRequestTimeout: getEnvInt("CONFLUENCE_REQUEST_TIMEOUT", 60),
+		SyncTimeout:              getEnvInt("SYNC_TIMEOUT", 1800),
 	}
 
 	if cfg.DatabaseURL == "" {
